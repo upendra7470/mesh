@@ -28,7 +28,7 @@ def test_pairing_requires_approval(
         exchanged = []
 
         async def chat(
-            reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+            reader: asyncio.StreamReader, writer: asyncio.StreamWriter, _sender: str
         ) -> None:
             await send_line(writer, b"hello")
             exchanged.append(await read_line(reader))

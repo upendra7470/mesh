@@ -115,11 +115,19 @@ async def close(writer: asyncio.StreamWriter) -> None:
         pass
 
 
-async def send_messages(writer: asyncio.StreamWriter) -> None:
+async def send_messages(writer: asyncio.StreamWriter, sender: str) -> None:
     while line := await terminal_line():
         message = line.rstrip("\r\n")
         if message == "/quit":
             return
+        if message == "/help":
+            print(
+                "/who shows who you’re chatting with. /quit ends the chat.", flush=True
+            )
+            continue
+        if message == "/who":
+            print(f"Chatting with {sender}.", flush=True)
+            continue
         if not message:
             continue
         data = message.encode("utf-8")
@@ -132,21 +140,25 @@ async def send_messages(writer: asyncio.StreamWriter) -> None:
         await send_line(writer, data)
 
 
-async def receive_messages(reader: asyncio.StreamReader) -> None:
+async def receive_messages(reader: asyncio.StreamReader, sender: str) -> None:
     while (line := await read_line(reader)) is not None:
         message = line.decode("utf-8", errors="replace")
         safe_message = "".join(char if char.isprintable() else " " for char in message)
-        print(f"Peer: {safe_message}", flush=True)
-    print("Peer disconnected.", flush=True)
+        label = sender if sender == "Peer" else f"[{datetime.now():%H:%M}] {sender}"
+        print(f"{label}: {safe_message}", flush=True)
+    print(f"{sender} disconnected.", flush=True)
 
 
 async def conversation(
-    reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sender: str = "Peer"
 ) -> None:
-    print("Connected. Type a message and press Enter. Type /quit to leave.", flush=True)
+    status = "Connected." if sender == "Peer" else f"Connected. Chatting with {sender}."
+    print(
+        f"{status} Type a message and press Enter. Use /help for commands.", flush=True
+    )
     tasks = [
-        asyncio.create_task(send_messages(writer)),
-        asyncio.create_task(receive_messages(reader)),
+        asyncio.create_task(send_messages(writer, sender)),
+        asyncio.create_task(receive_messages(reader, sender)),
     ]
     try:
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)

@@ -90,6 +90,14 @@ class Accounts:
                 (session, time.time()),
             ).fetchall()
 
+    def active_user(self, session: str) -> str | None:
+        with self.database() as db:
+            row = db.execute(
+                "SELECT username FROM sessions WHERE id = ? AND expires >= ?",
+                (session, time.time()),
+            ).fetchone()
+        return row[0] if row else None
+
     def remove(self, session: str) -> None:
         with self.database() as db:
             db.execute("DELETE FROM sessions WHERE id = ?", (session,))

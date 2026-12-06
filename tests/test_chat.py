@@ -115,16 +115,21 @@ def test_two_local_accounts_chat(tmp_path: Path) -> None:
             await type_line(first, b"")
             await until(first, b"1. Second tab [bob]")
             await type_line(first, b"1")
+            await until(second, b"Incoming chat request from alice.")
             expected = b"Verification code:"
             assert await until(first, expected) == await until(second, expected)
             await type_line(first, b"y")
             await type_line(second, b"y")
-            await until(first, b"Connected.")
-            await until(second, b"Connected.")
+            await until(first, b"Connected. Chatting with bob.")
+            await until(second, b"Connected. Chatting with alice.")
+            await type_line(first, b"/who")
+            await until(first, b"Chatting with bob.")
+            await type_line(second, b"/help")
+            await until(second, b"/quit ends the chat.")
             await type_line(first, b"Hi Bob")
-            assert await until(second, b"Peer: Hi Bob") == b"Peer: Hi Bob\n"
+            assert (await until(second, b"alice: Hi Bob")).startswith(b"[")
             await type_line(second, b"Hi Alice")
-            assert await until(first, b"Peer: Hi Alice") == b"Peer: Hi Alice\n"
+            assert (await until(first, b"bob: Hi Alice")).startswith(b"[")
             await type_line(first, b"/quit")
             assert await asyncio.wait_for(first.wait(), 8) == 0
             assert await asyncio.wait_for(second.wait(), 8) == 0

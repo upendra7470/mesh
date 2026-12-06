@@ -26,6 +26,10 @@ register `alice` and `bob`. Choose a password of at least eight characters.
 3. Compare the eight-digit codes and type `y` in both tabs if they match.
 4. Type a message and press Enter. Use `/quit` to close the chat.
 
+Chat requests and received messages show the sender’s username. Received
+messages include the local time. Type `/who` for the current chat partner or
+`/help` for the command list.
+
 Both tabs use the same local account store. The default lobby listens only
 on the computer's loopback interface, so it works without Wi-Fi. Passwords
 are stored as salted scrypt hashes. Mesh keeps no chat history.

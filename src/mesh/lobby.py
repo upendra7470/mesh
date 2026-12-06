@@ -2,6 +2,7 @@
 
 import asyncio
 import ipaddress
+import re
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -38,6 +39,7 @@ class Device:
     addresses: tuple[str, ...]
     port: int
     fingerprint: str
+    username: str | None = None
 
 
 def local_addresses() -> list[bytes]:
@@ -68,7 +70,10 @@ async def resolve(zc: Zeroconf, service_name: str) -> Device | None:
 
 
 async def pair(
-    reader: asyncio.StreamReader, writer: asyncio.StreamWriter, key: asyncio.Task[str]
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+    key: asyncio.Task[str],
+    sender: str = "Peer",
 ) -> None:
     try:
         binding = writer.get_extra_info("ssl_object").get_channel_binding("tls-unique")
@@ -88,7 +93,7 @@ async def pair(
         if await asyncio.wait_for(read_line(reader), PAIR_TIMEOUT) != b"approve":
             print("The other device declined the chat.", flush=True)
             return
-        await conversation(reader, writer)
+        await conversation(reader, writer, sender)
     finally:
         if not key.done():
             key.cancel()
@@ -162,14 +167,14 @@ async def local_lobby(accounts: Accounts, device: str, username: str) -> None:
 
         async def nearby() -> list[Device]:
             return [
-                Device(f"{name} [{user}]", ("127.0.0.1",), peer_port, pin)
+                Device(f"{name} [{user}]", ("127.0.0.1",), peer_port, pin, user)
                 for name, user, peer_port, pin in accounts.peers(session)
             ]
 
         heartbeat = asyncio.create_task(refresh_presence())
         try:
             print(f"Signed in as {username} on {device}.", flush=True)
-            await select_device(nearby, incoming)
+            await select_device(nearby, incoming, local=(accounts, session))
         finally:
             heartbeat.cancel()
             await asyncio.gather(heartbeat, return_exceptions=True)
@@ -214,6 +219,8 @@ async def listener(bind: str):
 async def select_device(
     nearby: Callable[[], Awaitable[list[Device]]],
     incoming: asyncio.Future[tuple[asyncio.StreamReader, asyncio.StreamWriter]],
+    *,
+    local: tuple[Accounts, str] | None = None,
 ) -> None:
     while True:
         devices = sorted(await nearby(), key=lambda device: device.name.lower())
@@ -227,10 +234,35 @@ async def select_device(
         try:
             await asyncio.wait([key, incoming], return_when=asyncio.FIRST_COMPLETED)
             if incoming.done():
-                print("\nIncoming chat request.", flush=True)
+                reader, writer = incoming.result()
+                sender = "Peer"
+                if local is not None:
+                    accounts, own_session = local
+                    introduction = await asyncio.wait_for(
+                        read_line(reader), HANDSHAKE_TIMEOUT
+                    )
+                    if introduction is None or not re.fullmatch(
+                        rb"[0-9a-f]{32}", introduction
+                    ):
+                        raise ChatError(
+                            "This chat request needs Mesh 0.5.0 or later on both tabs."
+                        )
+                    remote_session = introduction.decode("ascii")
+                    username = accounts.active_user(remote_session)
+                    if username is None or remote_session == own_session:
+                        raise ChatError(
+                            "The other tab no longer has an active Mesh session."
+                        )
+                    sender = username
+                request = (
+                    "Incoming chat request"
+                    if sender == "Peer"
+                    else f"Incoming chat request from {sender}"
+                )
+                print(f"\n{request}.", flush=True)
                 if key.done():
                     key = asyncio.create_task(terminal_line())
-                await pair(*incoming.result(), key)
+                await pair(reader, writer, key, sender)
                 return
             choice = key.result()
         finally:
@@ -254,7 +286,17 @@ async def select_device(
                 reader, writer = await connect(ip, device.port, device.fingerprint)
             except (ChatError, OSError, TimeoutError):
                 continue
-            print(f"Chat request sent to {device.name}.", flush=True)
-            await pair(reader, writer, asyncio.create_task(terminal_line()))
+            try:
+                if local is not None:
+                    await send_line(writer, local[1].encode("ascii"))
+                print(f"Chat request sent to {device.name}.", flush=True)
+                await pair(
+                    reader,
+                    writer,
+                    asyncio.create_task(terminal_line()),
+                    device.username or "Peer",
+                )
+            finally:
+                await close(writer)
             return
         print(f"Could not connect to {device.name}. Refresh and try again.", flush=True)
