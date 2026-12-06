@@ -1,16 +1,21 @@
 import asyncio
+import os
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 
 @asynccontextmanager
-async def mesh(*args: str) -> AsyncIterator[asyncio.subprocess.Process]:
+async def mesh(
+    *args: str, home: Path | None = None
+) -> AsyncIterator[asyncio.subprocess.Process]:
     process = await asyncio.create_subprocess_exec(
         sys.executable,
         "-m",
         "mesh",
         *args,
+        env={**os.environ, "MESH_HOME": str(home)} if home is not None else None,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -64,5 +69,64 @@ def test_two_way_chat_and_disconnect() -> None:
                 assert await read_output(guest) == b"Peer disconnected.\n"
                 assert await asyncio.wait_for(host.wait(), 8) == 0
                 assert await asyncio.wait_for(guest.wait(), 8) == 0
+
+    asyncio.run(run())
+
+
+def test_two_local_accounts_chat(tmp_path: Path) -> None:
+    async def until(process: asyncio.subprocess.Process, expected: bytes) -> bytes:
+        async with asyncio.timeout(8):
+            while line := await read_output(process):
+                if expected in line:
+                    return line
+        raise AssertionError(f"Mesh exited before printing {expected!r}")
+
+    async def run() -> None:
+        for user in (b"alice", b"bob"):
+            async with mesh("register", home=tmp_path) as registration:
+                output, errors = await asyncio.wait_for(
+                    registration.communicate(
+                        user + b"\ntest-password\ntest-password\n"
+                    ),
+                    8,
+                )
+                assert registration.returncode == 0, errors
+                assert b"Account created" in output
+
+        async with mesh("start", home=tmp_path) as rejected:
+            _, errors = await asyncio.wait_for(
+                rejected.communicate(b"alice\nwrong\n"), 8
+            )
+            assert rejected.returncode == 1
+            assert b"Incorrect username or password" in errors
+
+        async with (
+            mesh("start", home=tmp_path) as first,
+            mesh("start", home=tmp_path) as second,
+        ):
+            for process, lines in (
+                (first, [b"alice", b"test-password", b"First tab"]),
+                (second, [b"bob", b"test-password", b"Second tab"]),
+            ):
+                for line in lines:
+                    await type_line(process, line)
+                await until(process, b"q to quit")
+
+            await type_line(first, b"")
+            await until(first, b"1. Second tab [bob]")
+            await type_line(first, b"1")
+            expected = b"Verification code:"
+            assert await until(first, expected) == await until(second, expected)
+            await type_line(first, b"y")
+            await type_line(second, b"y")
+            await until(first, b"Connected.")
+            await until(second, b"Connected.")
+            await type_line(first, b"Hi Bob")
+            assert await until(second, b"Peer: Hi Bob") == b"Peer: Hi Bob\n"
+            await type_line(second, b"Hi Alice")
+            assert await until(first, b"Peer: Hi Alice") == b"Peer: Hi Alice\n"
+            await type_line(first, b"/quit")
+            assert await asyncio.wait_for(first.wait(), 8) == 0
+            assert await asyncio.wait_for(second.wait(), 8) == 0
 
     asyncio.run(run())

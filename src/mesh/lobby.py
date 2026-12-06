@@ -2,6 +2,8 @@
 
 import asyncio
 import ipaddress
+from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
@@ -12,6 +14,7 @@ import ifaddr
 from zeroconf import IPVersion, ServiceInfo, ServiceStateChange, Zeroconf
 from zeroconf.asyncio import AsyncServiceBrowser, AsyncServiceInfo, AsyncZeroconf
 
+from mesh.accounts import Accounts
 from mesh.chat import (
     HANDSHAKE_TIMEOUT,
     MAX_MESSAGE,
@@ -97,6 +100,84 @@ async def lobby(name: str) -> None:
     if not addresses:
         raise ChatError("Connect to a local network first.")
     instance = f"{uuid4().hex}.{SERVICE}"
+    async with (
+        listener("0.0.0.0") as (port, fingerprint, incoming),
+        AsyncZeroconf(ip_version=IPVersion.V4Only) as discovery,
+    ):
+        services: set[str] = set()
+
+        def changed(
+            zeroconf: Zeroconf,
+            service_type: str,
+            name: str,
+            state_change: ServiceStateChange,
+        ) -> None:
+            if name == instance:
+                return
+            if state_change is ServiceStateChange.Removed:
+                services.discard(name)
+            elif len(services) < 128:
+                services.add(name)
+
+        browser = AsyncServiceBrowser(discovery.zeroconf, SERVICE, handlers=[changed])
+        try:
+            await discovery.async_register_service(
+                ServiceInfo(
+                    SERVICE,
+                    instance,
+                    addresses=addresses,
+                    port=port,
+                    properties={
+                        "name": name.encode("utf-8")[:240].decode(
+                            "utf-8", errors="ignore"
+                        ),
+                        "pin": fingerprint,
+                    },
+                    server=f"{instance.split('.')[0]}.local.",
+                )
+            )
+            print(f"Mesh is running as {name}. Scanning nearby devices…", flush=True)
+            await asyncio.wait([incoming], timeout=1)
+
+            async def nearby() -> list[Device]:
+                results = await asyncio.gather(
+                    *(resolve(discovery.zeroconf, item) for item in sorted(services))
+                )
+                return [device for device in results if device is not None]
+
+            await select_device(nearby, incoming)
+        finally:
+            await browser.async_cancel()
+
+
+async def local_lobby(accounts: Accounts, device: str, username: str) -> None:
+    session = uuid4().hex
+    async with listener("127.0.0.1") as (port, fingerprint, incoming):
+        accounts.advertise(session, device, username, port, fingerprint)
+
+        async def refresh_presence() -> None:
+            while True:
+                await asyncio.sleep(4)
+                accounts.advertise(session, device, username, port, fingerprint)
+
+        async def nearby() -> list[Device]:
+            return [
+                Device(f"{name} [{user}]", ("127.0.0.1",), peer_port, pin)
+                for name, user, peer_port, pin in accounts.peers(session)
+            ]
+
+        heartbeat = asyncio.create_task(refresh_presence())
+        try:
+            print(f"Signed in as {username} on {device}.", flush=True)
+            await select_device(nearby, incoming)
+        finally:
+            heartbeat.cancel()
+            await asyncio.gather(heartbeat, return_exceptions=True)
+            accounts.remove(session)
+
+
+@asynccontextmanager
+async def listener(bind: str):
     with TemporaryDirectory() as temporary:
         context, fingerprint = host_context(Path(temporary))
 
@@ -112,7 +193,7 @@ async def lobby(name: str) -> None:
 
     server = await asyncio.start_server(
         accept,
-        "0.0.0.0",
+        bind,
         0,
         ssl=context,
         limit=MAX_MESSAGE,
@@ -120,49 +201,7 @@ async def lobby(name: str) -> None:
         ssl_handshake_timeout=HANDSHAKE_TIMEOUT,
     )
     try:
-        port = server.sockets[0].getsockname()[1]
-        async with AsyncZeroconf(ip_version=IPVersion.V4Only) as discovery:
-            services: set[str] = set()
-
-            def changed(
-                zeroconf: Zeroconf,
-                service_type: str,
-                name: str,
-                state_change: ServiceStateChange,
-            ) -> None:
-                if name == instance:
-                    return
-                if state_change is ServiceStateChange.Removed:
-                    services.discard(name)
-                elif len(services) < 128:
-                    services.add(name)
-
-            browser = AsyncServiceBrowser(
-                discovery.zeroconf, SERVICE, handlers=[changed]
-            )
-            try:
-                await discovery.async_register_service(
-                    ServiceInfo(
-                        SERVICE,
-                        instance,
-                        addresses=addresses,
-                        port=port,
-                        properties={
-                            "name": name.encode("utf-8")[:240].decode(
-                                "utf-8", errors="ignore"
-                            ),
-                            "pin": fingerprint,
-                        },
-                        server=f"{instance.split('.')[0]}.local.",
-                    )
-                )
-                print(
-                    f"Mesh is running as {name}. Scanning nearby devices…", flush=True
-                )
-                await asyncio.wait([incoming], timeout=1)
-                await select_device(discovery.zeroconf, services, incoming)
-            finally:
-                await browser.async_cancel()
+        yield server.sockets[0].getsockname()[1], fingerprint, incoming
     finally:
         server.close()
         if incoming.done() and not incoming.cancelled():
@@ -173,17 +212,11 @@ async def lobby(name: str) -> None:
 
 
 async def select_device(
-    zc: Zeroconf,
-    services: set[str],
+    nearby: Callable[[], Awaitable[list[Device]]],
     incoming: asyncio.Future[tuple[asyncio.StreamReader, asyncio.StreamWriter]],
 ) -> None:
     while True:
-        discovered = await asyncio.gather(
-            *(resolve(zc, item) for item in sorted(services))
-        )
-        devices = sorted(
-            (d for d in discovered if d is not None), key=lambda d: d.name.lower()
-        )
+        devices = sorted(await nearby(), key=lambda device: device.name.lower())
         print("\nNearby Mesh devices", flush=True)
         for number, device in enumerate(devices, 1):
             print(f"  {number}. {device.name} ({device.addresses[0]})", flush=True)
