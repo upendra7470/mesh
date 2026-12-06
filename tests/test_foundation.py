@@ -12,6 +12,7 @@ def cli(home: Path, *args: str) -> subprocess.CompletedProcess[str]:
         [sys.executable, "-m", "mesh", *args],
         env={**os.environ, "MESH_HOME": str(home)},
         capture_output=True,
+        input="",
         check=False,
         text=True,
         timeout=5,
@@ -20,7 +21,7 @@ def cli(home: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 def test_help_and_version(tmp_path: Path) -> None:
     assert "start" in cli(tmp_path, "--help").stdout
-    assert "mesh 0.6.0" in cli(tmp_path, "--version").stdout
+    assert "mesh 0.7.0" in cli(tmp_path, "--version").stdout
 
 
 def test_start_preserves_id_across_processes(tmp_path: Path) -> None:
@@ -58,3 +59,18 @@ def test_separate_profiles_have_distinct_ids(tmp_path: Path) -> None:
     first = save_identity(tmp_path / "first", "laptop")
     second = save_identity(tmp_path / "second", "laptop")
     assert first.id != second.id
+
+
+def test_online_requires_a_tailscale_address(tmp_path: Path) -> None:
+    result = cli(tmp_path, "online")
+    assert result.returncode == 2
+    assert "mesh online --bind" in result.stderr
+
+    result = cli(tmp_path, "online", "192.168.1.20")
+    assert result.returncode == 1
+    assert "Tailscale IPv4 address" in result.stderr
+
+
+def test_online_accepts_tailscale_address_before_sign_in(tmp_path: Path) -> None:
+    result = cli(tmp_path, "online", "100.64.10.20")
+    assert "Username:" in result.stdout

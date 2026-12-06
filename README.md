@@ -3,15 +3,32 @@
 A small terminal app for private, one-to-one chat on a local network. Both
 devices connect directly. Sign in with a local account. Chat needs no central server or internet connection once installed.
 
-## Install from the repo
+## Install or update Mesh
 
-With Python 3.12+ and uv, run this on both devices from the repository directory.
+With Git authenticated to this private repository and uv installed, run this
+from any folder on either computer:
 
 ```sh
-uv tool install .
+uv tool install --reinstall "git+https://github.com/upendra7470/mesh.git@main"
 ```
 
-You can also replace `mesh` with `uv run mesh` when running from the repo.
+Run `mesh --version` to check the install. If `mesh` is missing from your
+terminal, run `uv tool update-shell` and open a fresh terminal. If you're
+developing Mesh, you can run it from the repository with `uv run mesh`.
+
+## Chat across different Wi-Fi networks
+
+1. Install Tailscale on both computers and connect them to the same Tailscale
+   network. Both devices must be allowed to connect to each other.
+2. Run `mesh register` once on each computer if you do not have a local account.
+3. Find the host's IPv4 address in Tailscale and run
+   `mesh online --bind 100.x.y.z` with that address.
+4. On the second computer, run the command the host prints. Sign in, compare
+   the verification codes, and approve on both terminals.
+
+Online mode listens on the specified Tailscale address. You do not need to
+forward a port on the router. If a device firewall blocks the connection,
+allow inbound TCP on the host for the selected port (8765 by default).
 
 ## Chat in two tabs on the same computer
 

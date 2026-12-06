@@ -1,13 +1,14 @@
-"""Connect over an existing direct link without discovery or DNS."""
+"""Connect directly by IPv4 on a local link or a Tailscale network."""
 
 import asyncio
-from ipaddress import IPv4Address
+from ipaddress import IPv4Address, IPv4Network
 
 from mesh.chat import ChatError, address, close, connect, terminal_line
 from mesh.discovery import local_addresses
 from mesh.lobby import listener, pair
 
-OFFLINE_PORT = 8765
+DIRECT_PORT = 8765
+TAILSCALE_IPV4 = IPv4Network("100.64.0.0/10")
 
 
 def offline_ip(value: str) -> str:
@@ -22,14 +23,25 @@ def is_local_address(ip: IPv4Address) -> bool:
     return ip.is_private or ip.is_link_local or ip.is_loopback
 
 
-async def offline_chat(username: str, peer: str | None, bind: str, port: int) -> None:
+def online_ip(value: str) -> str:
+    """Require a Tailscale-range address for online mode."""
+    ip = IPv4Address(address(value))
+    if ip not in TAILSCALE_IPV4:
+        raise ValueError("Enter the computer's Tailscale IPv4 address (100.x.x.x).")
+    return str(ip)
+
+
+async def direct_chat(
+    username: str, peer: str | None, bind: str, port: int, *, command: str
+) -> None:
     """Host or join directly, then reuse Mesh's normal verification and chat."""
     if peer is not None:
         try:
             reader, writer = await connect(peer, port, fingerprint=None)
         except (OSError, TimeoutError) as error:
+            link = "Tailscale connection" if command == "online" else "direct link"
             raise ChatError(
-                f"Could not reach {peer}:{port}. Check the direct link and start the host first."
+                f"Could not reach {peer}:{port}. Check the {link} and start the host first."
             ) from error
         try:
             await pair(
@@ -53,7 +65,7 @@ async def offline_chat(username: str, peer: str | None, bind: str, port: int) ->
     async with listener(bind, port) as (actual_port, _fingerprint, incoming):
         for local_ip in addresses:
             print(
-                f"On the other computer run: mesh offline {local_ip} --port {actual_port}",
+                f"On the other computer run: mesh {command} {local_ip} --port {actual_port}",
                 flush=True,
             )
         print("Waiting for a direct connection…", flush=True)

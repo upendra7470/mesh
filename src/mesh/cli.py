@@ -14,7 +14,7 @@ from mesh.config import config_dir
 from mesh.discovery import lan_lobby
 from mesh.identity import ProfileError, save_identity
 from mesh.lobby import local_lobby
-from mesh.offline import OFFLINE_PORT, offline_chat, offline_ip
+from mesh.offline import DIRECT_PORT, direct_chat, offline_ip, online_ip
 
 
 def read_password(prompt: str) -> str:
@@ -72,14 +72,23 @@ def build_parser() -> argparse.ArgumentParser:
         "--port", type=int, default=0, help="Listen port (default: automatic)."
     )
     commands.add_parser("join", help="Join a chat with an invite.")
-    offline = commands.add_parser(
-        "offline", help="Chat directly by IP without internet or discovery."
-    )
-    offline.add_argument("peer", nargs="?", help="Host's IPv4 address. Omit to host.")
-    offline.add_argument("--bind", help="Local IPv4 address to listen on (host only).")
-    offline.add_argument(
-        "--port", type=int, default=OFFLINE_PORT, help="Use the same port on both ends."
-    )
+    for command, help_text in (
+        ("offline", "Chat directly without internet or discovery."),
+        ("online", "Chat across different networks through Tailscale."),
+    ):
+        direct = commands.add_parser(command, help=help_text)
+        direct.add_argument(
+            "peer", nargs="?", help="Host's IPv4 address. Omit to host."
+        )
+        direct.add_argument(
+            "--bind", help="Local IPv4 address to listen on (host only)."
+        )
+        direct.add_argument(
+            "--port",
+            type=int,
+            default=DIRECT_PORT,
+            help="Use the same port on both ends.",
+        )
     return parser
 
 
@@ -105,15 +114,24 @@ def main(argv: Sequence[str] | None = None) -> int:
                     else sys.stdin.readline()
                 )
                 asyncio.run(join(invite))
-            case "offline":
+            case "offline" | "online":
                 if args.bind and args.peer:
                     parser.error("--bind is only used when hosting")
                 if not 0 <= args.port <= 65535 or (args.peer and args.port == 0):
                     parser.error("use a port from 1 to 65535, or 0 to pick a host port")
-                endpoint = offline_ip(args.peer) if args.peer else None
-                bind = offline_ip(args.bind) if args.bind else "0.0.0.0"
+                if args.command == "online" and not (args.peer or args.bind):
+                    parser.error(
+                        "to host online, run mesh online --bind YOUR_TAILSCALE_IP"
+                    )
+                parse_ip = online_ip if args.command == "online" else offline_ip
+                endpoint = parse_ip(args.peer) if args.peer else None
+                bind = parse_ip(args.bind) if args.bind else "0.0.0.0"
                 username = sign_in(Accounts(config_dir()))
-                asyncio.run(offline_chat(username, endpoint, bind, args.port))
+                asyncio.run(
+                    direct_chat(
+                        username, endpoint, bind, args.port, command=args.command
+                    )
+                )
             case "profile":
                 identity = save_identity(config_dir(), args.name)
                 print(f"Device: {identity.name}")
