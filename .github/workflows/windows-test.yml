@@ -9,7 +9,7 @@ permissions:
 jobs:
   windows-test:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
 
     steps:
       - name: Checkout Mesh
@@ -52,8 +52,8 @@ jobs:
 
       - name: Keep Windows sandbox online
         run: |
-          Write-Host "Windows sandbox is online for 5 minutes"
-          Start-Sleep -Seconds 300
+          Write-Host "Windows sandbox is online for 15 minutes"
+          Start-Sleep -Seconds 900
 
       - name: Disconnect Tailscale
         if: always()
