@@ -14,6 +14,7 @@ from mesh.config import config_dir
 from mesh.discovery import lan_lobby
 from mesh.identity import ProfileError, save_identity
 from mesh.lobby import local_lobby
+from mesh.offline import OFFLINE_PORT, offline_chat, offline_ip
 
 
 def read_password(prompt: str) -> str:
@@ -37,11 +38,15 @@ def register_account() -> None:
     print("Account created. Run mesh start to sign in.")
 
 
+def sign_in(accounts: Accounts) -> str:
+    username = input("Username: ").strip()
+    return accounts.authenticate(username, read_password("Password: "))
+
+
 def start_chat(lan: bool) -> None:
     """Sign in before making this session visible to other users."""
     accounts = Accounts(config_dir())
-    username = input("Username: ").strip()
-    username = accounts.authenticate(username, read_password("Password: "))
+    username = sign_in(accounts)
     if lan:
         asyncio.run(lan_lobby(username))
     else:
@@ -67,6 +72,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--port", type=int, default=0, help="Listen port (default: automatic)."
     )
     commands.add_parser("join", help="Join a chat with an invite.")
+    offline = commands.add_parser(
+        "offline", help="Chat directly by IP without internet or discovery."
+    )
+    offline.add_argument("peer", nargs="?", help="Host's IPv4 address. Omit to host.")
+    offline.add_argument("--bind", help="Local IPv4 address to listen on (host only).")
+    offline.add_argument(
+        "--port", type=int, default=OFFLINE_PORT, help="Use the same port on both ends."
+    )
     return parser
 
 
@@ -92,6 +105,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                     else sys.stdin.readline()
                 )
                 asyncio.run(join(invite))
+            case "offline":
+                if args.bind and args.peer:
+                    parser.error("--bind is only used when hosting")
+                if not 0 <= args.port <= 65535 or (args.peer and args.port == 0):
+                    parser.error("use a port from 1 to 65535, or 0 to pick a host port")
+                endpoint = offline_ip(args.peer) if args.peer else None
+                bind = offline_ip(args.bind) if args.bind else "0.0.0.0"
+                username = sign_in(Accounts(config_dir()))
+                asyncio.run(offline_chat(username, endpoint, bind, args.port))
             case "profile":
                 identity = save_identity(config_dir(), args.name)
                 print(f"Device: {identity.name}")

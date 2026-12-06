@@ -32,6 +32,30 @@ Both tabs use the same local account store. The default lobby listens only
 on the computer's loopback interface, so it works without Wi-Fi. Passwords
 are stored as salted scrypt hashes. Mesh keeps no chat history.
 
+## Chat offline on two computers
+
+Install Mesh and Python on both computers before disconnecting. Register a
+local account on each using `mesh register`.
+
+1. Connect the computers by Ethernet or to a hotspot that lets clients
+   communicate locally. The link needs IPv4 connectivity and can have no
+   internet uplink. If an Ethernet link has no assigned addresses, configure
+   both interfaces with different addresses on the same subnet, for example
+   `192.168.50.1/24` and `192.168.50.2/24`.
+2. On the first computer, run `mesh offline` and sign in. It prints the command
+   to run on the second computer. To listen on a specific interface, use
+   `mesh offline --bind 192.168.50.1` with the first computer's local IP.
+3. On the second computer, run the printed command and sign in. For example,
+   `mesh offline 192.168.50.1 --port 8765`.
+4. Compare the eight-digit verification codes. Type `y` on both ends only
+   if they match. Then send messages normally.
+
+Direct mode uses a numeric IPv4 address and does not need DNS, multicast
+discovery, or a central server. It uses TLS and exchanges display usernames
+after both sides approve. The accounts are local to each computer. If the host
+firewall blocks the connection, allow the selected TCP port on the direct
+link. For a two-tab test, host with `mesh offline --bind 127.0.0.1`.
+
 ## Other connection modes
 
 For two computers on the same network, run `mesh start --lan` on each. Register

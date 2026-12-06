@@ -166,7 +166,7 @@ wheels = [
 
 [[package]]
 name = "mesh-lan"
-version = "0.5.1"
+version = "0.6.0"
 source = { editable = "." }
 dependencies = [
     { name = "cryptography" },

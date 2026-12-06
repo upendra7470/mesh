@@ -137,3 +137,49 @@ def test_two_local_accounts_chat(tmp_path: Path) -> None:
             assert await asyncio.wait_for(second.wait(), 8) == 0
 
     asyncio.run(run())
+
+
+def test_offline_chat_with_separate_account_stores(tmp_path: Path) -> None:
+    from mesh.accounts import Accounts
+
+    host_home = tmp_path / "host"
+    guest_home = tmp_path / "guest"
+    Accounts(host_home).register("alice", "test-password")
+    Accounts(guest_home).register("bob", "test-password")
+
+    async def sign_in(process: asyncio.subprocess.Process, name: bytes) -> None:
+        await type_line(process, name)
+        await type_line(process, b"test-password")
+
+    async def run() -> None:
+        async with mesh(
+            "offline", "--bind", "127.0.0.1", "--port", "0", home=host_home
+        ) as host:
+            await sign_in(host, b"alice")
+            instructions = await read_output(host)
+            assert b"mesh offline 127.0.0.1 --port " in instructions
+            port = instructions.split()[-1].decode("ascii")
+            assert b"Waiting" in await read_output(host)
+
+            async with mesh(
+                "offline", "127.0.0.1", "--port", port, home=guest_home
+            ) as guest:
+                await sign_in(guest, b"bob")
+                host_code = await read_output(host)
+                guest_code = await read_output(guest)
+                assert host_code.startswith(b"Verification code:")
+                assert host_code == guest_code.removeprefix(b"Username: ")
+                for process in (host, guest):
+                    assert b"If it matches" in await read_output(process)
+                    await type_line(process, b"y")
+                assert b"Chatting with bob." in await read_output(host)
+                assert b"Chatting with alice." in await read_output(guest)
+                await type_line(guest, b"hello offline")
+                assert b"bob: hello offline" in await read_output(host)
+                await type_line(host, b"hi bob")
+                assert b"alice: hi bob" in await read_output(guest)
+                await type_line(host, b"/quit")
+                assert await asyncio.wait_for(host.wait(), 8) == 0
+                assert await asyncio.wait_for(guest.wait(), 8) == 0
+
+    asyncio.run(run())

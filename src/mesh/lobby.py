@@ -47,6 +47,8 @@ async def pair(
     writer: asyncio.StreamWriter,
     key: asyncio.Task[str],
     sender: str = "Peer",
+    *,
+    introduce_as: str | None = None,
 ) -> None:
     """Ask both humans to approve the same TLS connection before chatting."""
     try:
@@ -68,6 +70,13 @@ async def pair(
         if await asyncio.wait_for(read_line(reader), PAIR_TIMEOUT) != b"approve":
             print("The other device declined the chat.", flush=True)
             return
+        # Direct connections exchange names only after both humans approve.
+        if introduce_as is not None:
+            await send_line(writer, introduce_as.encode("ascii"))
+            username = await asyncio.wait_for(read_line(reader), HANDSHAKE_TIMEOUT)
+            if username is None or not re.fullmatch(rb"[A-Za-z0-9_-]{1,32}", username):
+                raise ChatError("The other user did not send a valid username.")
+            sender = username.decode("ascii")
         await conversation(reader, writer, sender)
     finally:
         if not key.done():
@@ -105,6 +114,7 @@ async def local_lobby(accounts: Accounts, username: str) -> None:
 @asynccontextmanager
 async def listener(
     bind: str,
+    port: int = 0,
 ) -> AsyncIterator[tuple[int, str, asyncio.Future[Connection]]]:
     """Open a TLS listener and hand the first connection to the lobby."""
     with TemporaryDirectory() as temporary:
@@ -121,7 +131,7 @@ async def listener(
     server = await asyncio.start_server(
         accept,
         bind,
-        0,
+        port,
         ssl=context,
         limit=MAX_MESSAGE,
         backlog=8,

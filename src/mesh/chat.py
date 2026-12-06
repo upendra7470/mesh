@@ -274,21 +274,22 @@ async def join(invite: str) -> None:
 
 
 async def connect(
-    ip: str, port: int, fingerprint: str
+    ip: str, port: int, fingerprint: str | None
 ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.minimum_version = ssl.TLSVersion.TLSv1_3
     context.check_hostname = False
-    # Mesh issues its own per-session certificates. Check the exact certificate
-    # fingerprint below before handing the connection to any caller.
+    # Mesh uses self-signed certificates. Invite and discovery callers pin the
+    # certificate. Direct offline callers compare the TLS session code instead.
     context.verify_mode = ssl.CERT_NONE
     reader, writer = await asyncio.wait_for(
         asyncio.open_connection(ip, port, ssl=context, limit=MAX_MESSAGE),
         HANDSHAKE_TIMEOUT,
     )
     certificate = writer.get_extra_info("ssl_object").getpeercert(binary_form=True)
-    if not certificate or not hmac.compare_digest(
-        sha256(certificate).hexdigest(), fingerprint
+    if not certificate or (
+        fingerprint is not None
+        and not hmac.compare_digest(sha256(certificate).hexdigest(), fingerprint)
     ):
         await close(writer)
         raise ChatError("The host certificate does not match the invite.")
