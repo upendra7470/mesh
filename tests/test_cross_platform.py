@@ -12,8 +12,13 @@ import pytest
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "cross_platform_chat.py"
 
 
-@pytest.mark.parametrize("matching_key", [True, False])
-def test_two_workers_exchange_all_messages(tmp_path: Path, matching_key: bool) -> None:
+@pytest.mark.parametrize(
+    ("roles", "matching_key"),
+    [(("windows", "linux"), True), (("windows", "linux"), False), (("a", "b"), True)],
+)
+def test_two_workers_exchange_all_messages(
+    tmp_path: Path, roles: tuple[str, str], matching_key: bool
+) -> None:
     async def run() -> None:
         with socket.socket() as chat, socket.socket() as control:
             chat.bind(("127.0.0.1", 0))
@@ -22,13 +27,15 @@ def test_two_workers_exchange_all_messages(tmp_path: Path, matching_key: bool) -
             control_port = str(control.getsockname()[1])
         workers = []
         try:
-            for side in ("windows", "linux"):
+            for side in roles:
                 summary = tmp_path / f"{side}.md"
                 proc = await asyncio.create_subprocess_exec(
                     sys.executable,
                     str(SCRIPT),
                     "--side",
                     side,
+                    "--pair",
+                    "macos-macos" if roles[0] == "a" else "windows-linux",
                     "--bind",
                     "127.0.0.1",
                     "--peer",
