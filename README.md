@@ -18,24 +18,27 @@ developing Mesh, you can run it from the repository with `uv run mesh`.
 
 ## Chat across different Wi-Fi networks
 
-1. Install Tailscale on both computers and connect them to the same Tailscale
-   network. Both devices must be allowed to connect to each other.
-2. Run `mesh register` once on each computer if you do not have a local account.
-3. Find the host's IPv4 address in Tailscale and run
-   `mesh online --bind 100.x.y.z` with that address.
-4. On the second computer, run the command the host prints. Sign in, compare
-   the verification codes, and approve on both terminals.
+1. Connect both computers to the same Tailscale network. They can use different
+   Wi-Fi networks. Mesh uses the installed Tailscale CLI to find the other devices.
+2. On each computer, run `mesh register` once. Enter a username, a password,
+   and the same password again. Existing Mesh accounts work too.
+3. On both computers, run `mesh start` and sign in. Either person can select
+   the other username by number. Press Enter to refresh if the other user
+   signed in after you.
+4. Compare the verification codes. Type `y` on both sides if they match, then
+   send messages.
 
-Online mode listens on the specified Tailscale address. You do not need to
-forward a port on the router. If a device firewall blocks the connection,
-allow inbound TCP on the host for the selected port (8765 by default).
+Mesh listens on the Tailscale address and checks known online peers on TCP
+port 8765. The Tailscale network policy and device firewalls must allow that
+connection. For a two-tab test while Tailscale is running, use `mesh start --local`
+in both tabs.
 
 ## Chat in two tabs on the same computer
 
 Create an account for each tab by running `mesh register` twice. For example,
 register `alice` and `bob`. Choose a password of at least eight characters.
 
-1. Run `mesh start` in each tab. Sign in with your username and password.
+1. Run `mesh start --local` in each tab. Sign in with your username and password.
 2. In the first tab, press Enter to refresh the list if needed. Type the
    other username's number and press Enter.
 3. Compare the eight-digit codes and type `y` in both tabs if they match.

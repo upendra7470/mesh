@@ -26,6 +26,7 @@ from mesh.chat import (
 
 PAIR_TIMEOUT = 60
 PRESENCE_REFRESH_SECONDS = 4
+PRESENCE_PROTOCOL = "mesh-presence/1"
 
 # Asyncio gives us a reader for bytes coming in and a writer for bytes going out.
 type Connection = tuple[asyncio.StreamReader, asyncio.StreamWriter]
@@ -115,6 +116,8 @@ async def local_lobby(accounts: Accounts, username: str) -> None:
 async def listener(
     bind: str,
     port: int = 0,
+    *,
+    username: str | None = None,
 ) -> AsyncIterator[tuple[int, str, asyncio.Future[Connection]]]:
     """Open a TLS listener and hand the first connection to the lobby."""
     with TemporaryDirectory() as temporary:
@@ -122,8 +125,28 @@ async def listener(
 
     incoming: asyncio.Future[Connection] = asyncio.get_running_loop().create_future()
 
+    presence_tasks: set[asyncio.Task[None]] = set()
+    if username is not None:
+        context.set_alpn_protocols([PRESENCE_PROTOCOL])
+
+    async def announce(writer: asyncio.StreamWriter, name: str) -> None:
+        try:
+            await send_line(writer, name.encode("ascii"))
+        except (OSError, TimeoutError):
+            pass
+        finally:
+            await close(writer)
+
     def accept(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        if not incoming.done():
+        protocol = writer.get_extra_info("ssl_object").selected_alpn_protocol()
+        if username is not None and protocol == PRESENCE_PROTOCOL:
+            if len(presence_tasks) >= 16:
+                writer.close()
+                return
+            task = asyncio.create_task(announce(writer, username))
+            presence_tasks.add(task)
+            task.add_done_callback(presence_tasks.discard)
+        elif not incoming.done():
             incoming.set_result((reader, writer))
         else:
             writer.close()
@@ -141,6 +164,7 @@ async def listener(
         yield server.sockets[0].getsockname()[1], fingerprint, incoming
     finally:
         server.close()
+        await asyncio.gather(*presence_tasks, return_exceptions=True)
         if incoming.done() and not incoming.cancelled():
             await close(incoming.result()[1])
         else:
@@ -153,10 +177,16 @@ async def select_device(
     incoming: asyncio.Future[Connection],
     *,
     local: tuple[Accounts, str] | None = None,
+    online_username: str | None = None,
 ) -> None:
     while True:
         devices = sorted(await nearby(), key=lambda device: device.name.lower())
-        print("\nOnline Mesh users" if local else "\nNearby Mesh users", flush=True)
+        print(
+            "\nOnline Mesh users"
+            if local or online_username
+            else "\nNearby Mesh users",
+            flush=True,
+        )
         for number, device in enumerate(devices, 1):
             location = "" if local else f" ({device.addresses[0]})"
             print(f"  {number}. {device.name}{location}", flush=True)
@@ -184,7 +214,7 @@ async def select_device(
                 print(f"\n{request}.", flush=True)
                 if key.done():
                     key = asyncio.create_task(terminal_line())
-                await pair(reader, writer, key, sender)
+                await pair(reader, writer, key, sender, introduce_as=online_username)
                 return
             choice = key.result()
         finally:
@@ -204,7 +234,7 @@ async def select_device(
             continue
         device = devices[number - 1]
         local_session = local[1] if local else None
-        if await dial_device(device, local_session):
+        if await dial_device(device, local_session, online_username):
             return
         print(f"Could not connect to {device.name}. Refresh and try again.", flush=True)
 
@@ -223,7 +253,9 @@ async def read_local_sender(
     return username
 
 
-async def dial_device(device: Device, local_session: str | None) -> bool:
+async def dial_device(
+    device: Device, local_session: str | None, online_username: str | None
+) -> bool:
     """Try the advertised addresses in order and stop once a connection opens."""
     for ip in device.addresses:
         try:
@@ -240,6 +272,7 @@ async def dial_device(device: Device, local_session: str | None) -> bool:
                 writer,
                 asyncio.create_task(terminal_line()),
                 device.username or "Peer",
+                introduce_as=online_username,
             )
         finally:
             await close(writer)

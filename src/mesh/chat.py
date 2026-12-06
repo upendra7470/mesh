@@ -274,7 +274,7 @@ async def join(invite: str) -> None:
 
 
 async def connect(
-    ip: str, port: int, fingerprint: str | None
+    ip: str, port: int, fingerprint: str | None, *, protocol: str | None = None
 ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.minimum_version = ssl.TLSVersion.TLSv1_3
@@ -282,6 +282,8 @@ async def connect(
     # Mesh uses self-signed certificates. Invite and discovery callers pin the
     # certificate. Direct offline callers compare the TLS session code instead.
     context.verify_mode = ssl.CERT_NONE
+    if protocol:
+        context.set_alpn_protocols([protocol])
     reader, writer = await asyncio.wait_for(
         asyncio.open_connection(ip, port, ssl=context, limit=MAX_MESSAGE),
         HANDSHAKE_TIMEOUT,

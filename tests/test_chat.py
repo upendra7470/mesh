@@ -95,7 +95,7 @@ def test_two_local_accounts_chat(tmp_path: Path) -> None:
                 assert registration.returncode == 0, errors
                 assert b"Account created" in output
 
-        async with mesh("start", home=tmp_path) as rejected:
+        async with mesh("start", "--local", home=tmp_path) as rejected:
             _, errors = await asyncio.wait_for(
                 rejected.communicate(b"alice\nwrong\n"), 8
             )
@@ -103,8 +103,8 @@ def test_two_local_accounts_chat(tmp_path: Path) -> None:
             assert b"Incorrect username or password" in errors
 
         async with (
-            mesh("start", home=tmp_path) as first,
-            mesh("start", home=tmp_path) as second,
+            mesh("start", "--local", home=tmp_path) as first,
+            mesh("start", "--local", home=tmp_path) as second,
         ):
             for process, lines in (
                 (first, [b"alice", b"test-password"]),

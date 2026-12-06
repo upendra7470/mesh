@@ -15,6 +15,7 @@ from mesh.discovery import lan_lobby
 from mesh.identity import ProfileError, save_identity
 from mesh.lobby import local_lobby
 from mesh.offline import DIRECT_PORT, direct_chat, offline_ip, online_ip
+from mesh.online import online_lobby, read_tailnet
 
 
 def read_password(prompt: str) -> str:
@@ -43,12 +44,16 @@ def sign_in(accounts: Accounts) -> str:
     return accounts.authenticate(username, read_password("Password: "))
 
 
-def start_chat(lan: bool) -> None:
+def start_chat(lan: bool, local: bool) -> None:
     """Sign in before making this session visible to other users."""
     accounts = Accounts(config_dir())
     username = sign_in(accounts)
     if lan:
         asyncio.run(lan_lobby(username))
+        return
+    tailnet = None if local else read_tailnet()
+    if tailnet:
+        asyncio.run(online_lobby(tailnet, username))
     else:
         asyncio.run(local_lobby(accounts, username))
 
@@ -62,7 +67,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     commands = parser.add_subparsers(dest="command", required=True)
     start = commands.add_parser("start", help="Sign in and find someone to chat with.")
-    start.add_argument("--lan", action="store_true", help="Use nearby LAN discovery.")
+    location = start.add_mutually_exclusive_group()
+    location.add_argument(
+        "--lan", action="store_true", help="Use nearby LAN discovery."
+    )
+    location.add_argument(
+        "--local", action="store_true", help="Chat in two tabs on this computer."
+    )
     commands.add_parser("register", help="Create a local Mesh account.")
     profile = commands.add_parser("profile", help="Set up this device's local profile.")
     profile.add_argument("--name", required=True, help="Display name for this device.")
@@ -102,7 +113,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             case "register":
                 register_account()
             case "start":
-                start_chat(args.lan)
+                start_chat(args.lan, args.local)
             case "chat":
                 if not 0 <= args.port <= 65535:
                     parser.error("the port must be between 0 and 65535")
