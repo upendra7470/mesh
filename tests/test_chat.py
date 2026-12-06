@@ -30,7 +30,9 @@ async def mesh(
 
 async def read_output(process: asyncio.subprocess.Process) -> bytes:
     assert process.stdout is not None
-    return await asyncio.wait_for(process.stdout.readline(), 8)
+    line = await asyncio.wait_for(process.stdout.readline(), 8)
+    # Windows writes CRLF to the pipe. Compare the same line content on all OSes.
+    return line.replace(b"\r\n", b"\n")
 
 
 async def type_line(process: asyncio.subprocess.Process, line: bytes) -> None:
