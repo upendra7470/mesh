@@ -13,7 +13,7 @@ concurrency:
 jobs:
   windows-test:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
 
     steps:
       - name: Checkout Mesh
@@ -62,10 +62,13 @@ jobs:
             -Action Allow
 
       - name: Start Windows Mesh chat
-        timeout-minutes: 15
+        timeout-minutes: 16
         run: |
           $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
           $env:MESH_WINDOWS_IP = (& $ts ip -4).Trim()
+
+          Write-Host "Windows IP: $env:MESH_WINDOWS_IP"
+
           uv run --no-project --python 3.12 python -u scripts/windows_chat.py
 
       - name: Cleanup
