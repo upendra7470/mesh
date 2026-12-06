@@ -1,0 +1,39 @@
+name: Mesh Windows Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-test:
+    runs-on: windows-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout Mesh
+        uses: actions/checkout@v4
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v6
+
+      - name: Install Python
+        run: uv python install 3.12
+
+      - name: Windows system information
+        run: |
+          systeminfo
+          python --version
+          uv --version
+
+      - name: Install Mesh
+        run: uv tool install --python 3.12 .
+
+      - name: Verify Mesh installation
+        run: |
+          uv tool list
+          uv tool run --from . mesh --help
+
+      - name: Run automated tests
+        run: uv run pytest -v
