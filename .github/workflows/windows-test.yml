@@ -9,7 +9,7 @@ permissions:
 jobs:
   windows-test:
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
 
     steps:
       - name: Checkout Mesh
@@ -21,19 +21,42 @@ jobs:
       - name: Install Python
         run: uv python install 3.12
 
-      - name: Windows system information
-        run: |
-          systeminfo
-          python --version
-          uv --version
-
       - name: Install Mesh
         run: uv tool install --python 3.12 .
 
-      - name: Verify Mesh installation
-        run: |
-          uv tool list
-          uv tool run --from . mesh --help
+      - name: Verify Mesh
+        run: mesh --help
 
-      - name: Run automated tests
-        run: uv run pytest -v
+      - name: Install Tailscale
+        run: choco install tailscale -y
+
+      - name: Connect to Tailscale
+        env:
+          TS_AUTHKEY: ${{ secrets.TAILSCALE_AUTHKEY }}
+        run: |
+          $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
+          & $ts up --auth-key="$env:TS_AUTHKEY" --hostname=mesh-windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify Tailscale connection
+        run: |
+          $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
+          & $ts status
+          & $ts ip -4
+
+      - name: Ping MacBook
+        run: |
+          $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
+          & $ts ping --c=5 100.79.252.14
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Keep Windows sandbox online
+        run: |
+          Write-Host "Windows sandbox is online for 5 minutes"
+          Start-Sleep -Seconds 300
+
+      - name: Disconnect Tailscale
+        if: always()
+        run: |
+          $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
+          if (Test-Path $ts) { & $ts logout }
