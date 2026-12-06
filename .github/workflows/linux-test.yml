@@ -2,63 +2,77 @@ name: Mesh Linux Test
 
 on:
   workflow_dispatch:
+    inputs:
+      peer_ip:
+        description: Tailscale IPv4 address of the other test computer
+        required: true
+        default: '100.79.252.14'
+      minimum_sessions:
+        description: Number of verified sessions required
+        type: number
+        default: 1
 
 permissions:
   contents: read
 
 concurrency:
   group: mesh-linux-test
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   linux-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
-
+    timeout-minutes: 30
+    env:
+      MESH_TEST_PEER: ${{ inputs.peer_ip }}
+      MESH_MIN_SESSIONS: ${{ inputs.minimum_sessions }}
+    defaults:
+      run:
+        shell: bash
     steps:
-      - name: Checkout Mesh
-        uses: actions/checkout@v4
-
-      - name: Setup uv
-        uses: astral-sh/setup-uv@v6
-
-      - name: Install Python
-        run: uv python install 3.12
-
-      - name: Install Mesh
-        run: uv tool install --python 3.12 .
-
-      - name: Verify Mesh
-        run: |
-          mesh --version
-          mesh online --help
-
-      - name: Install Tailscale
-        run: curl -fsSL https://tailscale.com/install.sh | sh
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: '3.12'
+      - run: uv sync --locked --no-dev
+      - run: curl -fsSL https://tailscale.com/install.sh | sh
 
       - name: Connect to Tailscale
+        id: connect
+        timeout-minutes: 2
         env:
           TS_AUTHKEY: ${{ secrets.TAILSCALE_AUTHKEY }}
         run: |
-          sudo tailscale up \
-            --auth-key="$TS_AUTHKEY" \
-            --hostname=mesh-linux
+          : "${TS_AUTHKEY:?TAILSCALE_AUTHKEY is required}"
+          sudo tailscale up --auth-key="$TS_AUTHKEY" --hostname="mesh-linux-$GITHUB_RUN_ID"
 
-      - name: Verify network
+      - name: Check peer reachability
+        timeout-minutes: 1
         run: |
-          tailscale status
-          tailscale ping --until-direct=false -c 5 100.79.252.14
+          uv run --locked --no-dev python -c 'import os; from mesh.offline import online_ip; online_ip(os.environ["MESH_TEST_PEER"])'
+          tailscale ping --until-direct=false -c 5 "$MESH_TEST_PEER"
 
-      - name: Start Linux Mesh chat
-        timeout-minutes: 16
+      - name: Run Linux chat smoke test
+        timeout-minutes: 17
         run: |
-          export MESH_LINUX_IP="$(tailscale ip -4)"
-          echo "Linux IP: $MESH_LINUX_IP"
-          uv run --no-project --python 3.12 python -u scripts/linux_chat.py
+          mesh_chain="mesh-$GITHUB_RUN_ID"
+          sudo iptables -N "$mesh_chain"
+          sudo iptables -A "$mesh_chain" -s "$MESH_TEST_PEER" -j ACCEPT
+          sudo iptables -A "$mesh_chain" -j DROP
+          sudo iptables -I INPUT -i tailscale0 -p tcp --dport 8765 -j "$mesh_chain"
+          ip=$(tailscale ip -4)
+          uv run --locked --no-dev python -u scripts/linux_chat.py --bind "$ip" --seconds 900 --min-sessions "$MESH_MIN_SESSIONS" --approve-test
 
-      - name: Cleanup
-        if: always()
+      - name: Disconnect and remove temporary firewall rule
+        if: ${{ always() && steps.connect.outcome != '' && steps.connect.outcome != 'skipped' }}
+        timeout-minutes: 1
         run: |
-          if command -v tailscale >/dev/null; then
-            sudo tailscale logout
+          trap 'sudo tailscale logout' EXIT
+          mesh_chain="mesh-$GITHUB_RUN_ID"
+          if sudo iptables -C INPUT -i tailscale0 -p tcp --dport 8765 -j "$mesh_chain" 2>/dev/null; then
+            sudo iptables -D INPUT -i tailscale0 -p tcp --dport 8765 -j "$mesh_chain"
+          fi
+          if sudo iptables -S "$mesh_chain" >/dev/null 2>&1; then
+            sudo iptables -F "$mesh_chain"
+            sudo iptables -X "$mesh_chain"
           fi

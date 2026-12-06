@@ -2,78 +2,83 @@ name: Mesh Windows Test
 
 on:
   workflow_dispatch:
+    inputs:
+      peer_ip:
+        description: Tailscale IPv4 address of the other test computer
+        required: true
+        default: '100.79.252.14'
+      minimum_sessions:
+        description: Number of verified sessions required
+        type: number
+        default: 1
 
 permissions:
   contents: read
 
 concurrency:
   group: mesh-windows-test
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   windows-test:
     runs-on: windows-latest
-    timeout-minutes: 25
-
+    timeout-minutes: 30
+    env:
+      MESH_TEST_PEER: ${{ inputs.peer_ip }}
+      MESH_MIN_SESSIONS: ${{ inputs.minimum_sessions }}
     steps:
-      - name: Checkout Mesh
-        uses: actions/checkout@v4
-
-      - name: Setup uv
-        uses: astral-sh/setup-uv@v6
-
-      - name: Install Python
-        run: uv python install 3.12
-
-      - name: Install Mesh
-        run: uv tool install --python 3.12 .
-
-      - name: Verify Mesh
-        run: |
-          mesh --version
-          mesh online --help
-
-      - name: Install Tailscale
-        run: choco install tailscale -y
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: '3.12'
+      - run: uv sync --locked --no-dev
+      - run: choco install tailscale -y
 
       - name: Connect to Tailscale
+        id: connect
+        timeout-minutes: 2
         env:
           TS_AUTHKEY: ${{ secrets.TAILSCALE_AUTHKEY }}
         run: |
+          if (-not $env:TS_AUTHKEY) { throw 'TAILSCALE_AUTHKEY is required' }
           $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
-          & $ts up --auth-key="$env:TS_AUTHKEY" --hostname=mesh-windows
+          & $ts up --auth-key="$env:TS_AUTHKEY" --hostname="mesh-windows-$env:GITHUB_RUN_ID"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Verify network
+      - name: Check peer reachability
+        timeout-minutes: 1
         run: |
+          $peer = [ipaddress]::Parse($env:MESH_TEST_PEER)
+          if ($peer.AddressFamily -ne 'InterNetwork') { throw 'Expected an IPv4 address' }
+          $bytes = $peer.GetAddressBytes()
+          if ($bytes[0] -ne 100 -or $bytes[1] -lt 64 -or $bytes[1] -gt 127) {
+            throw 'Expected a Tailscale IPv4 address'
+          }
           $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
-          & $ts status
-          & $ts ping --until-direct=false --c=5 100.79.252.14
+          & $ts ping --until-direct=false --c=5 "$peer"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Configure Mesh firewall
-        run: |
-          New-NetFirewallRule `
-            -DisplayName "Mesh Test Chat" `
-            -Direction Inbound `
-            -Protocol TCP `
-            -LocalPort 8765 `
-            -RemoteAddress 100.79.252.14 `
-            -Action Allow
-
-      - name: Start Windows Mesh chat
-        timeout-minutes: 16
+      - name: Run Windows chat smoke test
+        timeout-minutes: 17
         run: |
           $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
-          $env:MESH_WINDOWS_IP = (& $ts ip -4).Trim()
+          $ip = & $ts ip -4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-NetFirewallRule -Name "MeshTest-$env:GITHUB_RUN_ID" -DisplayName "Mesh Test Chat" `
+            -Direction Inbound -Protocol TCP -LocalPort 8765 -LocalAddress $ip `
+            -RemoteAddress $env:MESH_TEST_PEER -Action Allow | Out-Null
+          uv run --locked --no-dev python -u scripts/windows_chat.py --bind "$ip" --seconds 900 --min-sessions "$env:MESH_MIN_SESSIONS" --approve-test
+          exit $LASTEXITCODE
 
-          Write-Host "Windows IP: $env:MESH_WINDOWS_IP"
-
-          uv run --no-project --python 3.12 python -u scripts/windows_chat.py
-
-      - name: Cleanup
-        if: always()
+      - name: Disconnect and remove temporary firewall rule
+        if: ${{ always() && steps.connect.outcome != '' && steps.connect.outcome != 'skipped' }}
+        timeout-minutes: 1
         run: |
-          Remove-NetFirewallRule -DisplayName "Mesh Test Chat" -ErrorAction SilentlyContinue
-          $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
-          if (Test-Path $ts) { & $ts logout }
+          $rule = Get-NetFirewallRule -Name "MeshTest-$env:GITHUB_RUN_ID" -ErrorAction SilentlyContinue
+          try {
+            if ($rule) { $rule | Remove-NetFirewallRule }
+          } finally {
+            $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
+            & $ts logout
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
