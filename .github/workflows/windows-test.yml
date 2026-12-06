@@ -44,10 +44,10 @@ jobs:
           & $ts status
           & $ts ip -4
 
-      - name: Ping MacBook
+            - name: Ping MacBook
         run: |
           $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
-          & $ts ping --c=5 100.79.252.14
+          & $ts ping --until-direct=false --c=5 100.79.252.14
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Keep Windows sandbox online
