@@ -172,3 +172,50 @@ when generated. A discovery timeout usually means a key, device approval, or
 peer-visibility problem. A control timeout points to TCP 8766 or tailnet
 policy. A Mesh readiness or exchange failure points to TCP 8765, pairing, or
 the CLI. Re-run **all jobs**, since both runner names use the same attempt ID.
+
+### Full live platform matrix
+
+Mesh supports Windows, Ubuntu Linux, and macOS. Standard CI runs on all three.
+The **Mesh Full Platform Messaging Test** workflow is a separate, opt-in test
+with two GitHub-hosted runners per selected combination.
+
+| Combination | Live evidence |
+| --- | --- |
+| Windows ↔ Windows | Unified workflow run pending |
+| Linux ↔ Linux | Unified workflow run pending |
+| macOS ↔ macOS | Unified workflow run pending |
+| Windows ↔ Linux | Previous [two-runner workflow passed](https://github.com/upendra7470/mesh/actions/runs/47682365150). Unified workflow run pending |
+| Windows ↔ macOS | Unified workflow run pending |
+| Linux ↔ macOS | Unified workflow run pending |
+
+Once the workflow is registered on the default branch, select **Actions →
+Mesh Full Platform Messaging Test → Run workflow**. Choose one combination or
+`all`. For example:
+
+```sh
+gh workflow run full-platform-test.yml --repo upendra7470/mesh --ref main -f combination=windows-macos
+gh workflow run full-platform-test.yml --repo upendra7470/mesh --ref main -f combination=all
+```
+
+The workflow uses the existing `TAILSCALE_AUTHKEY`. Use an ephemeral,
+pre-authorized, reusable key for disposable test devices. Tailnet policy must
+permit TCP 8765 and 8766 between the test devices. Names include the run ID,
+attempt, pair, and role, so even two runners on the same OS can discover each
+other. Each runner binds to its own Tailscale address and limits inbound test
+traffic to its peer. Both direct and DERP can carry the test traffic. The
+reported route is a sample after messaging, since Tailscale can switch paths.
+
+macOS uses Homebrew's headless `tailscaled` and its native system daemon. The
+runner must permit creation of the native utun interface and scoped PF rules.
+A failure at those steps is a runner setup failure. If the hosted image cannot
+support the headless daemon or PF, use two dedicated macOS runners with that
+configuration validated and revisit the harness's hosted-runner approval
+guard before enabling unattended pairing there.
+
+Each pair uses two messaging jobs plus a shared planner and summary. The full
+suite schedules 12 messaging jobs, four per OS. Queue limits can affect
+readiness, so run an individual pair if both jobs cannot start within the
+discovery window. Inspect the compatibility matrix and each runner's summary
+for the message checks and cleanup. Re-run all jobs together if retrying.
+Mesh is line-oriented, so the test sends ordered lines of a multiline example
+as separate messages.

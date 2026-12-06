@@ -57,7 +57,8 @@ def test_live_harness_restarts_and_verifies_two_sessions(
     tmp_path: Path, platform: str
 ) -> None:
     async def run() -> None:
-        harness = await start_harness(platform, 16, 2)
+        listen_seconds = 16
+        harness = await start_harness(platform, listen_seconds, 2)
         try:
             for username in (b"alice", b"bob_test"):
                 instruction = await read_until(harness, b"mesh offline 127.0.0.1")
@@ -119,7 +120,10 @@ def test_live_harness_restarts_and_verifies_two_sessions(
                 finally:
                     await reap(peer)
 
-            output, _ = await asyncio.wait_for(harness.communicate(), 20)
+            # The listener can use its full window and then spend five seconds reaping the last child.
+            output, _ = await asyncio.wait_for(
+                harness.communicate(), listen_seconds + 15
+            )
             assert harness.returncode == 0, output
             assert b"2 verified session(s)" in output
         finally:

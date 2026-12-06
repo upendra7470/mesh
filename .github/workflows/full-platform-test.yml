@@ -1,0 +1,278 @@
+name: Mesh Full Platform Messaging Test
+on:
+  workflow_dispatch:
+    inputs:
+      combination:
+        description: Operating system combination to test
+        type: choice
+        default: all
+        options:
+          - all
+          - windows-windows
+          - linux-linux
+          - macos-macos
+          - windows-linux
+          - windows-macos
+          - linux-macos
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mesh-full-platform
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: matrix
+        env:
+          SELECTION: ${{ inputs.combination }}
+        run: python3 scripts/platform_matrix.py plan "$SELECTION"
+
+  messaging:
+    needs: plan
+    name: ${{ matrix.pair }} / peer ${{ matrix.role }} (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      MESH_NAME: mesh-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.pair }}-${{ matrix.role }}
+      MESH_PEER_NAME: mesh-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.pair }}-${{ matrix.role == 'a' && 'b' || 'a' }}
+      MESH_ROLE: ${{ matrix.role }}
+      MESH_PAIR: ${{ matrix.pair }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: '3.12'
+      - run: uv sync --locked --no-dev
+
+      - name: Install Tailscale on Windows
+        if: runner.os == 'Windows'
+        run: |
+          choco install tailscale -y
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $ts = Join-Path $env:ProgramFiles 'Tailscale/tailscale.exe'
+          "MESH_TS=$($ts.Replace('\', '/'))" >> $env:GITHUB_ENV
+
+      - name: Install Tailscale on Ubuntu
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          curl -fsSL https://tailscale.com/install.sh | sh
+          printf 'MESH_TS=%s\n' "$(command -v tailscale)" >> "$GITHUB_ENV"
+
+      - name: Install headless Tailscale on macOS
+        if: runner.os == 'macOS'
+        id: mac_install
+        shell: bash
+        run: |
+          brew install --formula tailscale
+          prefix=$(brew --prefix tailscale)
+          printf 'MESH_TS=%s/bin/tailscale\nMESH_TSD=%s/bin/tailscaled\n' "$prefix" "$prefix" >> "$GITHUB_ENV"
+          sudo "$prefix/bin/tailscaled" install-system-daemon
+          for attempt in {1..20}; do
+            if sudo "$prefix/bin/tailscale" status --json >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo 'macOS Tailscale daemon did not become ready' >&2
+          exit 1
+
+      - name: Connect Tailscale
+        id: connect
+        timeout-minutes: 2
+        shell: bash
+        env:
+          MESH_OS: ${{ runner.os }}
+          TS_AUTHKEY: ${{ secrets.TAILSCALE_AUTHKEY }}
+        run: |
+          : "${TS_AUTHKEY:?TAILSCALE_AUTHKEY is required}"
+          if [[ "$MESH_OS" == Windows ]]; then
+            "$MESH_TS" up --auth-key="$TS_AUTHKEY" --hostname="$MESH_NAME"
+          else
+            sudo "$MESH_TS" up --auth-key="$TS_AUTHKEY" --hostname="$MESH_NAME"
+          fi
+
+      - name: Discover the named peer
+        id: discovery
+        timeout-minutes: 3
+        shell: bash
+        run: uv run --locked --no-dev python scripts/cross_platform_discovery.py "$MESH_TS" "$MESH_NAME" "$MESH_PEER_NAME"
+
+      - name: Scope Windows firewall rules
+        if: runner.os == 'Windows'
+        run: |
+          $rule = @{
+            Direction = 'Inbound'
+            Protocol = 'TCP'
+            LocalPort = @(8765, 8766)
+            LocalAddress = $env:MESH_BIND
+          }
+          New-NetFirewallRule @rule -Name "${env:MESH_NAME}-allow" -DisplayName "${env:MESH_NAME}-allow" -RemoteAddress $env:MESH_PEER -Action Allow | Out-Null
+          New-NetFirewallRule @rule -Name "${env:MESH_NAME}-block" -DisplayName "${env:MESH_NAME}-block" -RemoteAddress ($env:MESH_BLOCKED -split ',') -Action Block | Out-Null
+
+      - name: Scope Linux firewall rules
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo iptables -N mesh-live
+          sudo iptables -A mesh-live -s "$MESH_PEER" -j ACCEPT
+          sudo iptables -A mesh-live -j DROP
+          sudo iptables -I INPUT -i tailscale0 -d "$MESH_BIND" -p tcp -m multiport --dports 8765,8766 -j mesh-live
+
+      - name: Scope macOS firewall rules
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          rules=$(sudo pfctl -sr)
+          if ! grep -Fq 'anchor "com.apple/*"' <<< "$rules"; then
+            echo 'Default macOS PF filter anchor is unavailable' >&2
+            exit 1
+          fi
+          printf 'pass in quick inet proto tcp from %s to %s port { 8765, 8766 } keep state\nblock drop in quick inet proto tcp from any to %s port { 8765, 8766 }\n' \
+            "$MESH_PEER" "$MESH_BIND" "$MESH_BIND" > "$RUNNER_TEMP/mesh.pf"
+          sudo pfctl -a com.apple/mesh-live -n -f "$RUNNER_TEMP/mesh.pf"
+          sudo pfctl -a com.apple/mesh-live -f "$RUNNER_TEMP/mesh.pf"
+          touch "$RUNNER_TEMP/mesh-pf-loaded"
+          enable=$(sudo pfctl -E 2>&1)
+          token=$(awk '/Token[[:space:]]*:/ {print $NF}' <<< "$enable")
+          if [[ ! "$token" =~ ^[0-9]+$ ]]; then
+            echo 'Could not acquire a PF enable token' >&2
+            exit 1
+          fi
+          printf '%s\n' "$token" > "$RUNNER_TEMP/mesh-pf-token"
+
+      - name: Verify three bidirectional Mesh sessions
+        id: messaging
+        timeout-minutes: 7
+        shell: bash
+        env:
+          MESH_SMOKE_KEY: ${{ secrets.TAILSCALE_AUTHKEY }}
+        run: |
+          uv run --locked --no-dev python -u scripts/cross_platform_chat.py --side "$MESH_ROLE" --pair "$MESH_PAIR" --bind "$MESH_BIND" --peer "$MESH_PEER" --approve-test 2>&1 | tee mesh-live.log
+
+      - name: Sample the observed Tailscale route
+        if: steps.messaging.outcome == 'success'
+        shell: bash
+        run: uv run --locked --no-dev python scripts/platform_matrix.py route
+
+      - name: Clean up Windows
+        id: windows_cleanup
+        if: always() && runner.os == 'Windows' && steps.connect.outcome != 'skipped' && steps.connect.outcome != ''
+        timeout-minutes: 1
+        run: |
+          try {
+            $rules = Get-NetFirewallRule -Name "${env:MESH_NAME}-*" -ErrorAction SilentlyContinue
+            if ($rules) { $rules | Remove-NetFirewallRule }
+          } finally {
+            & $env:MESH_TS logout
+            if ($LASTEXITCODE -ne 0) { throw 'Tailscale logout failed' }
+          }
+
+      - name: Clean up Ubuntu
+        id: linux_cleanup
+        if: always() && runner.os == 'Linux' && steps.connect.outcome != 'skipped' && steps.connect.outcome != ''
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          trap 'sudo "$MESH_TS" logout' EXIT
+          if [[ -n "${MESH_BIND:-}" ]] && sudo iptables -C INPUT -i tailscale0 -d "$MESH_BIND" -p tcp -m multiport --dports 8765,8766 -j mesh-live 2>/dev/null; then
+            sudo iptables -D INPUT -i tailscale0 -d "$MESH_BIND" -p tcp -m multiport --dports 8765,8766 -j mesh-live
+          fi
+          if sudo iptables -S mesh-live >/dev/null 2>&1; then
+            sudo iptables -F mesh-live
+            sudo iptables -X mesh-live
+          fi
+
+      - name: Clean up macOS
+        id: mac_cleanup
+        if: always() && runner.os == 'macOS' && steps.mac_install.outcome != 'skipped' && steps.mac_install.outcome != ''
+        timeout-minutes: 2
+        shell: bash
+        env:
+          CONNECT_OUTCOME: ${{ steps.connect.outcome }}
+        run: |
+          failed=0
+          if [[ -f "$RUNNER_TEMP/mesh-pf-loaded" ]]; then
+            sudo pfctl -a com.apple/mesh-live -F rules || failed=1
+          fi
+          if [[ -f "$RUNNER_TEMP/mesh-pf-token" ]]; then
+            sudo pfctl -X "$(cat "$RUNNER_TEMP/mesh-pf-token")" || failed=1
+          fi
+          rm -f "$RUNNER_TEMP/mesh.pf" "$RUNNER_TEMP/mesh-pf-token" "$RUNNER_TEMP/mesh-pf-loaded"
+          if [[ "$CONNECT_OUTCOME" == success || "$CONNECT_OUTCOME" == failure ]]; then
+            sudo "$MESH_TS" logout || failed=1
+          fi
+          if [[ -n "${MESH_TSD:-}" ]]; then
+            sudo "$MESH_TSD" uninstall-system-daemon || failed=1
+          fi
+          exit "$failed"
+
+      - name: Record peer result
+        if: always()
+        shell: bash
+        env:
+          DISCOVERY: ${{ steps.discovery.outcome }}
+          MESSAGING: ${{ steps.messaging.outcome }}
+          WINDOWS_CLEANUP: ${{ steps.windows_cleanup.outcome }}
+          LINUX_CLEANUP: ${{ steps.linux_cleanup.outcome }}
+          MAC_CLEANUP: ${{ steps.mac_cleanup.outcome }}
+          MESH_OS: ${{ runner.os }}
+        run: |
+          case "$MESH_OS" in
+            Windows) export CLEANUP="$WINDOWS_CLEANUP" ;;
+            Linux) export CLEANUP="$LINUX_CLEANUP" ;;
+            macOS) export CLEANUP="$MAC_CLEANUP" ;;
+          esac
+          uv run --no-project python scripts/platform_matrix.py result
+
+      - name: Upload peer result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mesh-result-${{ github.run_attempt }}-${{ matrix.pair }}-${{ matrix.role }}
+          path: mesh-platform-result.json
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload sanitized failure log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mesh-failure-${{ github.run_attempt }}-${{ matrix.pair }}-${{ matrix.role }}
+          path: mesh-live.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  summary:
+    needs: [plan, messaging]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mesh-result-${{ github.run_attempt }}-*
+          path: mesh-results
+      - name: Write compatibility matrix
+        if: always()
+        env:
+          SELECTION: ${{ inputs.combination }}
+        run: python3 scripts/platform_matrix.py summary "$SELECTION"

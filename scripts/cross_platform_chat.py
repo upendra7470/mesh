@@ -27,14 +27,23 @@ MESSAGE = re.compile(r"\[\d{2}:\d{2}\] ([A-Za-z0-9_-]{1,32}): (.*)")
 SCENARIOS = ("Windows hosts", "Windows hosts again", "Linux hosts")
 
 
+def first_side(side: str) -> bool:
+    """Role A coordinates the run. Keep the legacy Windows/Linux CLI working."""
+    return side in {"windows", "a"}
+
+
+def other_side(side: str) -> str:
+    return {"windows": "linux", "linux": "windows", "a": "b", "b": "a"}[side]
+
+
 def payloads(token: str) -> list[str]:
     messages = [
         f"{token} Hello from Mesh",
         f"{token} తెలుగు సందేశం",
         f"{token} Emoji 🧪 🌏 🚀",
         f"""{token} Quotes "' &<>|\\ $ ! [] {{}} :  """,
-        f"{token} burst 1",
-        f"{token} burst 2",
+        f"{token} multiline 1/2: first line",
+        f"{token} multiline 2/2: second line",
     ]
     prefix = f"{token} "
     messages.append(prefix + "x" * (MAX_MESSAGE - len(prefix)))
@@ -87,13 +96,13 @@ class Control:
 
 async def verify_control(channel: Control, side: str, key: str) -> None:
     """Authenticate the named runner before trusting codes on the control stream."""
-    other = "linux" if side == "windows" else "windows"
+    other = other_side(side)
     local_nonce = secrets.token_hex(16)
     peer_nonce = await channel.exchange("nonce", local_nonce)
     if not re.fullmatch(r"[a-f0-9]{32}", peer_nonce):
         raise SmokeTestError("Invalid control authentication challenge.")
     ordered = (
-        (local_nonce, peer_nonce) if side == "windows" else (peer_nonce, local_nonce)
+        (local_nonce, peer_nonce) if first_side(side) else (peer_nonce, local_nonce)
     )
     transcript = f"mesh-cross-platform-v1:{ordered[0]}:{ordered[1]}"
 
@@ -113,7 +122,7 @@ async def verify_control(channel: Control, side: str, key: str) -> None:
 async def control_connection(
     bind: str, peer: str, side: str, port: int
 ) -> AsyncIterator[Control]:
-    if side == "windows":
+    if first_side(side):
         connection: asyncio.Future[Control] = asyncio.get_running_loop().create_future()
 
         def accept(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -185,9 +194,9 @@ async def session(
     password: str,
     index: int,
 ) -> int:
-    is_host = (side == "windows") == (index < 2)
+    is_host = first_side(side) == (index < 2)
     username = f"mesh_{side}"
-    other = "mesh_linux" if side == "windows" else "mesh_windows"
+    other = f"mesh_{other_side(side)}"
     stage = f"session-{index + 1}"
     mode = "offline" if IPv4Address(bind).is_loopback else "online"
     args = (
@@ -268,10 +277,19 @@ async def wait_for_host(
 
 
 async def run(
-    side: str, bind: str, peer: str, port: int, control_port: int, key: str
+    side: str,
+    bind: str,
+    peer: str,
+    port: int,
+    control_port: int,
+    key: str,
+    pair: str | None = None,
 ) -> None:
     start = monotonic()
     rows: list[str] = []
+    scenarios = (
+        ("Peer A hosts", "Peer A reconnects", "Peer B hosts") if pair else SCENARIOS
+    )
     try:
         with TemporaryDirectory(prefix="mesh-cross-platform-") as directory:
             home = Path(directory)
@@ -279,7 +297,7 @@ async def run(
             await register(home, f"mesh_{side}", password)
             async with control_connection(bind, peer, side, control_port) as channel:
                 await verify_control(channel, side, key)
-                for index, scenario in enumerate(SCENARIOS):
+                for index, scenario in enumerate(scenarios):
                     print(f"Running {scenario}", flush=True)
                     count = await session(
                         channel, home, side, bind, peer, port, password, index
@@ -292,16 +310,24 @@ async def run(
                         flush=True,
                     )
     finally:
-        await asyncio.to_thread(write_summary, side, rows, monotonic() - start)
+        await asyncio.to_thread(
+            write_summary, side, rows, monotonic() - start, scenarios, pair
+        )
 
 
-def write_summary(side: str, rows: list[str], seconds: float) -> None:
+def write_summary(
+    side: str,
+    rows: list[str],
+    seconds: float,
+    scenarios: tuple[str, ...],
+    pair: str | None,
+) -> None:
     report = os.getenv("GITHUB_STEP_SUMMARY")
     if report:
-        overall = "PASS" if len(rows) == len(SCENARIOS) else "FAIL"
+        overall = "PASS" if len(rows) == len(scenarios) else "FAIL"
         with Path(report).open("a", encoding="utf-8") as summary:
             summary.write(
-                f"## Mesh messaging — {side}: {overall}\n\n"
+                f"## Mesh messaging — {pair or 'windows-linux'} / {side}: {overall}\n\n"
                 "| Connection | Authentication | Code match | Sent / received | Integrity |\n"
                 "| --- | --- | --- | --- | --- |\n"
             )
@@ -312,17 +338,20 @@ def write_summary(side: str, rows: list[str], seconds: float) -> None:
                     else f"| {scenario} | Unverified | Unverified | — | — |"
                 )
                 + "\n"
-                for index, scenario in enumerate(SCENARIOS)
+                for index, scenario in enumerate(scenarios)
             )
             summary.write(
                 f"\nReconnection: {'PASS' if len(rows) >= 2 else 'unverified'}. "
-                f"Duration: {seconds:.1f}s.\n"
+                f"Sessions: {len(rows)}/{len(scenarios)}. Duration: {seconds:.1f}s.\n"
             )
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--side", choices=("windows", "linux"), required=True)
+    parser.add_argument("--side", choices=("windows", "linux", "a", "b"), required=True)
+    parser.add_argument(
+        "--pair", help="Platform combination label for the job summary."
+    )
     parser.add_argument("--bind", required=True)
     parser.add_argument("--peer", required=True)
     parser.add_argument("--port", type=int, default=CHAT_PORT)
@@ -348,7 +377,17 @@ def main() -> None:
     key = os.environ.pop("MESH_SMOKE_KEY", "")
     if not key:
         parser.error("A disposable control authentication key is required.")
-    asyncio.run(run(args.side, str(bind), str(peer), args.port, args.control_port, key))
+    asyncio.run(
+        run(
+            args.side,
+            str(bind),
+            str(peer),
+            args.port,
+            args.control_port,
+            key,
+            args.pair,
+        )
+    )
 
 
 if __name__ == "__main__":
