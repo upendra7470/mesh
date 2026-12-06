@@ -67,12 +67,19 @@ async def pair(
             "Compare the code on both devices. If it matches, type y and press Enter.",
             flush=True,
         )
-        if (await asyncio.wait_for(key, PAIR_TIMEOUT)).strip().lower() != "y":
-            print("Chat declined.", flush=True)
+        try:
+            if (await asyncio.wait_for(key, PAIR_TIMEOUT)).strip().lower() != "y":
+                print("Chat declined.", flush=True)
+                return
+            await send_line(writer, b"approve")
+            if await asyncio.wait_for(read_line(reader), PAIR_TIMEOUT) != b"approve":
+                print("The other device declined the chat.", flush=True)
+                return
+        except TimeoutError:
+            print("Chat approval timed out.", flush=True)
             return
-        await send_line(writer, b"approve")
-        if await asyncio.wait_for(read_line(reader), PAIR_TIMEOUT) != b"approve":
-            print("The other device declined the chat.", flush=True)
+        except ConnectionError:
+            print("The other device disconnected during approval.", flush=True)
             return
         # Direct connections exchange names only after both humans approve.
         if introduce_as is not None:

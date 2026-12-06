@@ -25,5 +25,5 @@ packages = ["src/mesh"]
 target-version = "py312"
 
 [tool.pyright]
-include = ["src", "tests"]
+include = ["src", "tests", "scripts"]
 typeCheckingMode = "standard"

@@ -114,3 +114,22 @@ uv run pyright
 uv run pytest
 uv build
 ```
+
+### Manual Tailscale smoke tests
+
+Dispatch **Mesh Windows Test** or **Mesh Linux Test** from GitHub Actions. Set
+`peer_ip` to your test computer's Tailscale IPv4 address. The runner uses the
+repository's `TAILSCALE_AUTHKEY` secret. Use a short-lived, ephemeral key for
+disposable runners and allow TCP 8765 between the test devices.
+
+When the job prints its Mesh command, run it on your test computer and sign in.
+Compare your verification code with the workflow log before entering `y`.
+The disposable runner approves only its side. In Mesh, send the exact
+`reply ...` message requested by the runner and look for **Mesh round-trip
+verified.** A run with no verified sessions fails even if the listener was
+reachable. Set `minimum_sessions` to 2 and use `/quit` between exchanges to
+check reconnection.
+
+Both scripts also support a disposable loopback run. From the repository, use
+`uv run python scripts/linux_chat.py --bind 127.0.0.1 --port 0 --seconds 60 --approve-test`.
+The listener prints a command for your second terminal.

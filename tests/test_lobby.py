@@ -8,7 +8,7 @@ from mesh import lobby
 from mesh.chat import MAX_MESSAGE, connect, host_context, read_line, send_line
 
 
-@pytest.mark.parametrize("answer", ["y", "n"])
+@pytest.mark.parametrize("answer", ["y", "n", "silent"])
 def test_pairing_requires_approval(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -34,8 +34,12 @@ def test_pairing_requires_approval(
             exchanged.append(await read_line(reader))
 
         async def approve(value: str) -> str:
+            if value == "silent":
+                return await loop.create_future()
             return value
 
+        if answer == "silent":
+            monkeypatch.setattr(lobby, "PAIR_TIMEOUT", 0.2)
         monkeypatch.setattr(lobby, "conversation", chat)
         async with await asyncio.start_server(
             accept, "127.0.0.1", 0, ssl=context, limit=MAX_MESSAGE
@@ -53,5 +57,8 @@ def test_pairing_requires_approval(
         assert exchanged == ([b"hello", b"hello"] if answer == "y" else [])
 
     asyncio.run(run())
-    codes = re.findall(r"Verification code: (\d{8})", capsys.readouterr().out)
+    output = capsys.readouterr().out
+    if answer == "silent":
+        assert "Chat approval timed out." in output
+    codes = re.findall(r"Verification code: (\d{8})", output)
     assert len(codes) == 2 and codes[0] == codes[1]

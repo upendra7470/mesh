@@ -171,6 +171,8 @@ async def conversation(
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for task in done:
             task.result()
+    except ConnectionError:
+        print(f"{sender} disconnected.", flush=True)
     finally:
         for task in tasks:
             task.cancel()
