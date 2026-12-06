@@ -1,0 +1,60 @@
+import os
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from mesh.identity import save_identity
+
+
+def cli(home: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "mesh", *args],
+        env={**os.environ, "MESH_HOME": str(home)},
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=5,
+    )
+
+
+def test_help_and_version(tmp_path: Path) -> None:
+    assert "start" in cli(tmp_path, "--help").stdout
+    assert "mesh 0.1.0" in cli(tmp_path, "--version").stdout
+
+
+def test_start_preserves_id_across_processes(tmp_path: Path) -> None:
+    first = cli(tmp_path, "start", "--name", "laptop")
+    second = cli(tmp_path, "start", "--name", "desktop")
+    assert first.returncode == second.returncode == 0
+    assert first.stdout.splitlines()[1] == second.stdout.splitlines()[1]
+    assert "Device: desktop" in second.stdout
+
+
+def test_invalid_name_leaves_no_profile(tmp_path: Path) -> None:
+    assert cli(tmp_path, "start").returncode == 2
+    result = cli(tmp_path, "start", "--name", " ")
+    assert result.returncode == 1
+    assert "printable name" in result.stderr
+    assert not list(tmp_path.iterdir())
+
+
+def test_storage_error_is_reported(tmp_path: Path) -> None:
+    blocked = tmp_path / "file"
+    blocked.touch()
+    result = cli(blocked, "start", "--name", "laptop")
+    assert result.returncode == 1
+    assert "Could not save" in result.stderr
+
+
+def test_concurrent_initialization_uses_one_id(tmp_path: Path) -> None:
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures = [pool.submit(save_identity, tmp_path, f"peer-{i}") for i in range(8)]
+        ids = {future.result().id for future in futures}
+    assert len(ids) == 1
+
+
+def test_separate_profiles_have_distinct_ids(tmp_path: Path) -> None:
+    first = save_identity(tmp_path / "first", "laptop")
+    second = save_identity(tmp_path / "second", "laptop")
+    assert first.id != second.id
