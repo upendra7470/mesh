@@ -1,41 +1,52 @@
 # Mesh
 
-Mesh is a Python project for direct messaging between devices on a local network.
-Phase 1 implements the local device profile. Running `mesh start` creates or updates
-that profile and exits. It opens no network connections.
+A small terminal app for private, one-to-one chat on a local network. Both
+devices connect directly. Mesh needs no accounts, server, or internet connection
+to chat once installed.
 
-## Quick start
+## Install from the repo
 
-Install Python 3.12 or later and uv, then run from the repository root.
+With Python 3.12+ and uv, run this on both devices from the repository directory.
 
 ```sh
-uv sync --dev
-uv run mesh --help
-uv run mesh start --name laptop
-uv run mesh start --name my-laptop
+uv tool install .
 ```
 
-Both start commands print the same peer ID. The random UUID identifies a local
-profile. Cryptographic identity and fingerprint verification are planned for pairing.
+You can also replace `mesh` with `uv run mesh` when running from the repo.
 
-Mesh stores the profile in `~/Library/Application Support/Mesh` on macOS,
-`%LOCALAPPDATA%\Mesh` on Windows, and `${XDG_CONFIG_HOME:-~/.config}/mesh` on
-Linux. Set the `MESH_HOME` environment variable to use another directory.
-Exit codes are 0 on success, 1 for profile errors, and 2 for command usage errors.
+## Chat in two terminals
+
+1. In the first terminal, run `mesh chat`. Copy the value after `Invite:`.
+2. In the second terminal, run `mesh join` and paste that invite at the prompt.
+3. Type a message and press Enter. Type `/quit` to close the chat.
+
+## Chat on two devices
+
+Connect both devices to the same Wi-Fi network. On the host, replace the
+example address with the host's local IPv4 address.
+
+```sh
+mesh chat --bind 192.168.1.42
+```
+
+Share the invite privately. The other device runs `mesh join` and pastes it.
+Some guest networks block device-to-device connections. If the host firewall
+blocks the connection, use `--port 8765` and allow that port on the local network.
+
+Each invitation contains the host's TLS certificate fingerprint and a random
+secret. The invite admits one peer. Anyone who gets the invite can use it,
+so share it over a trusted channel. Mesh uses TLS 1.3 and keeps no chat history.
+
+The original local profile command, `mesh start --name laptop`, remains available
+and is optional.
 
 ## Development
 
 ```sh
-uv sync --dev
+uv sync --locked --dev
 uv run ruff check .
 uv run ruff format --check .
 uv run pyright
 uv run pytest
 uv build
 ```
-
-## Roadmap
-
-Phase 2 adds bounded TCP frames and direct loopback messaging. Later phases add
-acknowledgments, LAN discovery, fingerprint pairing, pinned TLS, interactive chat,
-optional history, and group messaging.

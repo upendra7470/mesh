@@ -4,10 +4,11 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mesh-lan"
-version = "0.1.0"
-description = "Foundation for direct local-network messaging"
+version = "0.2.0"
+description = "Simple one-to-one chat on your local network"
 readme = "README.md"
 requires-python = ">=3.12"
+dependencies = ["cryptography>=44,<50"]
 license = "MIT"
 license-files = ["LICENSE"]
 

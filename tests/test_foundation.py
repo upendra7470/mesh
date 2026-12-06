@@ -20,7 +20,7 @@ def cli(home: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 def test_help_and_version(tmp_path: Path) -> None:
     assert "start" in cli(tmp_path, "--help").stdout
-    assert "mesh 0.1.0" in cli(tmp_path, "--version").stdout
+    assert "mesh 0.2.0" in cli(tmp_path, "--version").stdout
 
 
 def test_start_preserves_id_across_processes(tmp_path: Path) -> None:
