@@ -155,25 +155,25 @@ async def lobby(name: str) -> None:
             await browser.async_cancel()
 
 
-async def local_lobby(accounts: Accounts, device: str, username: str) -> None:
+async def local_lobby(accounts: Accounts, username: str) -> None:
     session = uuid4().hex
     async with listener("127.0.0.1") as (port, fingerprint, incoming):
-        accounts.advertise(session, device, username, port, fingerprint)
+        accounts.advertise(session, username, port, fingerprint)
 
         async def refresh_presence() -> None:
             while True:
                 await asyncio.sleep(4)
-                accounts.advertise(session, device, username, port, fingerprint)
+                accounts.advertise(session, username, port, fingerprint)
 
         async def nearby() -> list[Device]:
             return [
-                Device(f"{name} [{user}]", ("127.0.0.1",), peer_port, pin, user)
-                for name, user, peer_port, pin in accounts.peers(session)
+                Device(user, ("127.0.0.1",), peer_port, pin, user)
+                for user, peer_port, pin in accounts.peers(session)
             ]
 
         heartbeat = asyncio.create_task(refresh_presence())
         try:
-            print(f"Signed in as {username} on {device}.", flush=True)
+            print(f"Signed in as {username}.", flush=True)
             await select_device(nearby, incoming, local=(accounts, session))
         finally:
             heartbeat.cancel()
@@ -224,11 +224,15 @@ async def select_device(
 ) -> None:
     while True:
         devices = sorted(await nearby(), key=lambda device: device.name.lower())
-        print("\nNearby Mesh devices", flush=True)
+        print("\nOnline Mesh users" if local else "\nNearby Mesh users", flush=True)
         for number, device in enumerate(devices, 1):
-            print(f"  {number}. {device.name} ({device.addresses[0]})", flush=True)
+            location = "" if local else f" ({device.addresses[0]})"
+            print(f"  {number}. {device.name}{location}", flush=True)
         if not devices:
-            print("  No devices found. Run mesh start on the other device.", flush=True)
+            print(
+                "  Nobody else is online. Run mesh start in another tab or on another device.",
+                flush=True,
+            )
         print("Enter a number to chat, Enter to refresh, or q to quit.", flush=True)
         key = asyncio.create_task(terminal_line())
         try:
@@ -274,11 +278,11 @@ async def select_device(
         if not choice:
             continue
         if not choice.isascii() or not choice.isdecimal() or len(choice) > 3:
-            print("Choose a listed device.")
+            print("Choose a listed user.")
             continue
         number = int(choice)
         if not 1 <= number <= len(devices):
-            print("Choose a listed device.")
+            print("Choose a listed user.")
             continue
         device = devices[number - 1]
         for ip in device.addresses:

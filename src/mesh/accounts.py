@@ -71,22 +71,20 @@ class Accounts:
             raise AccountError("Incorrect username or password.")
         return username
 
-    def advertise(
-        self, session: str, device: str, username: str, port: int, pin: str
-    ) -> None:
+    def advertise(self, session: str, username: str, port: int, pin: str) -> None:
         with self.database() as db:
             db.execute(
                 "INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(id) DO UPDATE SET expires = excluded.expires",
-                (session, device, username, port, pin, time.time() + 15),
+                (session, username, username, port, pin, time.time() + 15),
             )
             db.execute("DELETE FROM sessions WHERE expires < ?", (time.time(),))
 
-    def peers(self, session: str) -> list[tuple[str, str, int, str]]:
+    def peers(self, session: str) -> list[tuple[str, int, str]]:
         with self.database() as db:
             return db.execute(
-                "SELECT device, username, port, fingerprint FROM sessions "
-                "WHERE id != ? AND expires >= ? ORDER BY device, username, id",
+                "SELECT username, port, fingerprint FROM sessions "
+                "WHERE id != ? AND expires >= ? ORDER BY username, id",
                 (session, time.time()),
             ).fetchall()
 

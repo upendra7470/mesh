@@ -7,7 +7,6 @@ import sys
 from collections.abc import Sequence
 from getpass import getpass
 from importlib.metadata import version
-from socket import gethostname
 
 from mesh.accounts import AccountError, Accounts
 from mesh.chat import ChatError, address, host, join
@@ -35,10 +34,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     commands = parser.add_subparsers(dest="command", required=True)
     start = commands.add_parser("start", help="Find nearby devices and chat.")
-    start.add_argument(
-        "--name",
-        help="Display name. Mesh prompts if omitted.",
-    )
     start.add_argument("--lan", action="store_true", help="Use nearby LAN discovery.")
     commands.add_parser("register", help="Create a local Mesh account.")
     profile = commands.add_parser("profile", help="Set up this device's local profile.")
@@ -66,15 +61,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                     return 0
                 username = accounts.authenticate(username, password)
                 del password
-                default = gethostname().split(".")[0][:64] or "Mesh"
-                name = (
-                    args.name or input(f"Device name [{default}]: ").strip() or default
-                )
-                identity = save_identity(directory, name)
                 if args.lan:
-                    asyncio.run(lobby(identity.name))
+                    asyncio.run(lobby(username))
                 else:
-                    asyncio.run(local_lobby(accounts, identity.name, username))
+                    asyncio.run(local_lobby(accounts, username))
             elif args.command == "chat":
                 if not 0 <= args.port <= 65535:
                     parser.error("the port must be between 0 and 65535")

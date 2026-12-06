@@ -105,15 +105,15 @@ def test_two_local_accounts_chat(tmp_path: Path) -> None:
             mesh("start", home=tmp_path) as second,
         ):
             for process, lines in (
-                (first, [b"alice", b"test-password", b"First tab"]),
-                (second, [b"bob", b"test-password", b"Second tab"]),
+                (first, [b"alice", b"test-password"]),
+                (second, [b"bob", b"test-password"]),
             ):
                 for line in lines:
                     await type_line(process, line)
                 await until(process, b"q to quit")
 
             await type_line(first, b"")
-            await until(first, b"1. Second tab [bob]")
+            await until(first, b"  1. bob\n")
             await type_line(first, b"1")
             await until(second, b"Incoming chat request from alice.")
             expected = b"Verification code:"
