@@ -11,8 +11,9 @@ from importlib.metadata import version
 from mesh.accounts import AccountError, Accounts
 from mesh.chat import ChatError, address, host, join
 from mesh.config import config_dir
+from mesh.discovery import lan_lobby
 from mesh.identity import ProfileError, save_identity
-from mesh.lobby import lobby, local_lobby
+from mesh.lobby import local_lobby
 
 
 def read_password(prompt: str) -> str:
@@ -25,7 +26,29 @@ def read_password(prompt: str) -> str:
     return line.rstrip("\r\n")
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def register_account() -> None:
+    """Create one account in this computer's account store."""
+    accounts = Accounts(config_dir())
+    username = input("Username: ").strip()
+    password = read_password("Password: ")
+    if password != read_password("Confirm password: "):
+        raise AccountError("Passwords do not match.")
+    accounts.register(username, password)
+    print("Account created. Run mesh start to sign in.")
+
+
+def start_chat(lan: bool) -> None:
+    """Sign in before making this session visible to other users."""
+    accounts = Accounts(config_dir())
+    username = input("Username: ").strip()
+    username = accounts.authenticate(username, read_password("Password: "))
+    if lan:
+        asyncio.run(lan_lobby(username))
+    else:
+        asyncio.run(local_lobby(accounts, username))
+
+
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="mesh", description="Local-network messaging."
     )
@@ -33,7 +56,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--version", action="version", version="%(prog)s " + version("mesh-lan")
     )
     commands = parser.add_subparsers(dest="command", required=True)
-    start = commands.add_parser("start", help="Find nearby devices and chat.")
+    start = commands.add_parser("start", help="Sign in and find someone to chat with.")
     start.add_argument("--lan", action="store_true", help="Use nearby LAN discovery.")
     commands.add_parser("register", help="Create a local Mesh account.")
     profile = commands.add_parser("profile", help="Set up this device's local profile.")
@@ -44,60 +67,47 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--port", type=int, default=0, help="Listen port (default: automatic)."
     )
     commands.add_parser("join", help="Join a chat with an invite.")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Route the command and translate expected failures into shell exit codes."""
+    parser = build_parser()
     args = parser.parse_args(argv)
 
-    if args.command in {"start", "register", "chat", "join"}:
-        try:
-            if args.command in {"start", "register"}:
-                directory = config_dir()
-                accounts = Accounts(directory)
-                username = input("Username: ").strip()
-                password = read_password("Password: ")
-                if args.command == "register":
-                    if password != read_password("Confirm password: "):
-                        raise AccountError("Passwords do not match.")
-                    accounts.register(username, password)
-                    print("Account created. Run mesh start to sign in.")
-                    return 0
-                username = accounts.authenticate(username, password)
-                del password
-                if args.lan:
-                    asyncio.run(lobby(username))
-                else:
-                    asyncio.run(local_lobby(accounts, username))
-            elif args.command == "chat":
+    try:
+        match args.command:
+            case "register":
+                register_account()
+            case "start":
+                start_chat(args.lan)
+            case "chat":
                 if not 0 <= args.port <= 65535:
                     parser.error("the port must be between 0 and 65535")
                 asyncio.run(host(address(args.bind), args.port))
-            else:
+            case "join":
                 invite = (
-                    getpass("Paste invite: ")
+                    read_password("Paste invite: ")
                     if sys.stdin.isatty()
                     else sys.stdin.readline()
                 )
                 asyncio.run(join(invite))
-            return 0
-        except KeyboardInterrupt:
-            return 130
-        except (
-            AccountError,
-            ChatError,
-            sqlite3.Error,
-            ProfileError,
-            OSError,
-            TimeoutError,
-            ValueError,
-            EOFError,
-        ) as error:
-            print(f"mesh: {error or 'Connection timed out.'}", file=sys.stderr)
-            return 1
-
-    try:
-        identity = save_identity(config_dir(), args.name)
-    except ProfileError as error:
-        print(f"mesh: {error}", file=sys.stderr)
+            case "profile":
+                identity = save_identity(config_dir(), args.name)
+                print(f"Device: {identity.name}")
+                print(f"Peer ID: {identity.id}")
+    except KeyboardInterrupt:
+        return 130
+    except (
+        AccountError,
+        ChatError,
+        ProfileError,
+        sqlite3.Error,
+        OSError,
+        ValueError,
+        EOFError,
+    ) as error:
+        print(f"mesh: {error or 'Connection timed out.'}", file=sys.stderr)
         return 1
 
-    print(f"Device: {identity.name}")
-    print(f"Peer ID: {identity.id}")
     return 0

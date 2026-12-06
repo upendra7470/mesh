@@ -1,4 +1,4 @@
-"""One-to-one TLS chat with a single-use invitation."""
+"""Open TLS connections, frame messages, and run a terminal conversation."""
 
 import asyncio
 import hmac
@@ -32,6 +32,7 @@ class ChatError(Exception):
 
 
 def host_context(directory: Path) -> tuple[ssl.SSLContext, str]:
+    """Create a temporary certificate and return its fingerprint for pinning."""
     key = ec.generate_private_key(ec.SECP256R1())
     identity = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Mesh chat")])
     now = datetime.now(UTC)
@@ -69,6 +70,7 @@ def address(value: str) -> str:
 
 
 async def read_line(reader: asyncio.StreamReader) -> bytes | None:
+    """Read one newline-terminated frame. None means the connection closed."""
     try:
         line = await reader.readline()
     except ValueError as error:
@@ -81,11 +83,13 @@ async def read_line(reader: asyncio.StreamReader) -> bytes | None:
 
 
 async def send_line(writer: asyncio.StreamWriter, value: bytes) -> None:
+    """Write one frame and give the transport time to handle backpressure."""
     writer.write(value + b"\n")
     await asyncio.wait_for(writer.drain(), HANDSHAKE_TIMEOUT)
 
 
 async def terminal_line() -> str:
+    """Wait for keyboard input while the event loop can still receive messages."""
     loop = asyncio.get_running_loop()
     result: asyncio.Future[str] = loop.create_future()
 
@@ -103,6 +107,8 @@ async def terminal_line() -> str:
         except RuntimeError:
             pass  # The peer disconnected and the loop closed during input.
 
+    # stdin blocks in a regular terminal. A daemon thread lets the process exit
+    # even when the peer disconnects while the user is still typing.
     Thread(target=read, daemon=True).start()
     return await result
 
@@ -152,6 +158,7 @@ async def receive_messages(reader: asyncio.StreamReader, sender: str) -> None:
 async def conversation(
     reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sender: str = "Peer"
 ) -> None:
+    # Either task can finish first: the local user can quit or the peer can leave.
     status = "Connected." if sender == "Peer" else f"Connected. Chatting with {sender}."
     print(
         f"{status} Type a message and press Enter. Use /help for commands.", flush=True
@@ -172,6 +179,7 @@ async def conversation(
 
 
 async def host(bind: str, port: int) -> None:
+    """Create a manual invitation and accept one connection with its token."""
     with TemporaryDirectory() as temporary:
         context, fingerprint = host_context(Path(temporary))
     token = secrets.token_urlsafe(24).encode("ascii")
@@ -241,6 +249,7 @@ async def host(bind: str, port: int) -> None:
 
 
 async def join(invite: str) -> None:
+    """Parse a manual invitation, verify its host, and present its token."""
     try:
         endpoint, fingerprint, token = invite.strip().split("/")
         ip, port_text = endpoint.split(":")
@@ -270,6 +279,8 @@ async def connect(
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.minimum_version = ssl.TLSVersion.TLSv1_3
     context.check_hostname = False
+    # Mesh issues its own per-session certificates. Check the exact certificate
+    # fingerprint below before handing the connection to any caller.
     context.verify_mode = ssl.CERT_NONE
     reader, writer = await asyncio.wait_for(
         asyncio.open_connection(ip, port, ssl=context, limit=MAX_MESSAGE),

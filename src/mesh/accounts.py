@@ -5,9 +5,12 @@ import re
 import secrets
 import sqlite3
 import time
-from contextlib import contextmanager
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from hashlib import scrypt
 from pathlib import Path
+
+SESSION_LIFETIME_SECONDS = 15
 
 
 class AccountError(Exception):
@@ -15,6 +18,8 @@ class AccountError(Exception):
 
 
 class Accounts:
+    """Store local login records and a directory of short-lived sessions."""
+
     def __init__(self, directory: Path) -> None:
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.path = directory / "accounts.sqlite3"
@@ -30,13 +35,10 @@ class Accounts:
             )
 
     @contextmanager
-    def database(self):
-        connection = sqlite3.connect(self.path)
-        try:
-            with connection:
-                yield connection
-        finally:
-            connection.close()
+    def database(self) -> Iterator[sqlite3.Connection]:
+        """Commit on success, roll back on errors, then close the connection."""
+        with closing(sqlite3.connect(self.path)) as connection, connection:
+            yield connection
 
     def register(self, username: str, password: str) -> None:
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", username):
@@ -45,6 +47,7 @@ class Accounts:
             )
         if not 8 <= len(password) <= 128:
             raise AccountError("Use a password between 8 and 128 characters.")
+        # A separate random salt gives identical passwords different stored digests.
         salt = secrets.token_bytes(16)
         try:
             with self.database() as db:
@@ -63,22 +66,27 @@ class Accounts:
             record = db.execute(
                 "SELECT salt, digest FROM accounts WHERE username = ?", (username,)
             ).fetchone()
-        if (
-            record is None
-            or len(password) > 128
-            or not hmac.compare_digest(password_digest(password, record[0]), record[1])
-        ):
+        if record is None or len(password) > 128:
+            raise AccountError("Incorrect username or password.")
+        salt, saved_digest = record
+        entered_digest = password_digest(password, salt)
+        if not hmac.compare_digest(entered_digest, saved_digest):
             raise AccountError("Incorrect username or password.")
         return username
 
     def advertise(self, session: str, username: str, port: int, pin: str) -> None:
+        # A session expires if its process crashes and stops refreshing it.
+        now = time.time()
+        expires = now + SESSION_LIFETIME_SECONDS
         with self.database() as db:
+            # Populate the old device column so earlier local databases still work.
             db.execute(
-                "INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?) "
+                "INSERT INTO sessions (id, device, username, port, fingerprint, expires) "
+                "VALUES (?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(id) DO UPDATE SET expires = excluded.expires",
-                (session, username, username, port, pin, time.time() + 15),
+                (session, username, username, port, pin, expires),
             )
-            db.execute("DELETE FROM sessions WHERE expires < ?", (time.time(),))
+            db.execute("DELETE FROM sessions WHERE expires < ?", (now,))
 
     def peers(self, session: str) -> list[tuple[str, int, str]]:
         with self.database() as db:
@@ -102,6 +110,7 @@ class Accounts:
 
 
 def password_digest(password: str, salt: bytes) -> bytes:
+    """Derive a digest for storage and later password checks."""
     return scrypt(
         password.encode("utf-8"), salt=salt, n=2**15, r=8, p=1, maxmem=64 * 1024**2
     )

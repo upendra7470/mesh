@@ -13,6 +13,8 @@ class ProfileError(Exception):
 
 @dataclass(frozen=True, slots=True)
 class PeerIdentity:
+    """The UUID and display name printed by the profile command."""
+
     id: UUID
     name: str
 
@@ -32,6 +34,8 @@ def save_identity(directory: Path, name: str) -> PeerIdentity:
                 "CREATE TABLE IF NOT EXISTS profile "
                 "(singleton INTEGER PRIMARY KEY CHECK (singleton = 1), id TEXT NOT NULL, name TEXT NOT NULL)"
             )
+            # Reserve the write transaction before reading. Concurrent first runs
+            # then agree on the same UUID instead of generating two different ones.
             database.execute("BEGIN IMMEDIATE")
             row = database.execute(
                 "SELECT id FROM profile WHERE singleton = 1"

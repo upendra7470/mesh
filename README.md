@@ -41,6 +41,10 @@ computer where they were created.
 If LAN discovery is unavailable, the original `mesh chat --bind <your-local-ip>`
 and `mesh join` commands still support direct invites.
 
+## Learn from the code
+
+[Read the Mesh learning guide](docs/learning-guide.md) for a file-by-file tour and a walkthrough of one chat message.
+
 ## Development
 
 ```sh

@@ -1,19 +1,14 @@
-"""Discover Mesh devices over mDNS and verify chat sessions in person."""
+"""Run the user picker, local presence, and chat approval."""
 
 import asyncio
-import ipaddress
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
-
-import ifaddr
-from zeroconf import IPVersion, ServiceInfo, ServiceStateChange, Zeroconf
-from zeroconf.asyncio import AsyncServiceBrowser, AsyncServiceInfo, AsyncZeroconf
 
 from mesh.accounts import Accounts
 from mesh.chat import (
@@ -29,44 +24,22 @@ from mesh.chat import (
     terminal_line,
 )
 
-SERVICE = "_mesh-chat._tcp.local."
 PAIR_TIMEOUT = 60
+PRESENCE_REFRESH_SECONDS = 4
+
+# Asyncio gives us a reader for bytes coming in and a writer for bytes going out.
+type Connection = tuple[asyncio.StreamReader, asyncio.StreamWriter]
 
 
 @dataclass(frozen=True, slots=True)
 class Device:
+    """A running Mesh session that appears in the picker."""
+
     name: str
     addresses: tuple[str, ...]
     port: int
     fingerprint: str
     username: str | None = None
-
-
-def local_addresses() -> list[bytes]:
-    addresses = {
-        ipaddress.IPv4Address(ip.ip)
-        for adapter in ifaddr.get_adapters()
-        for ip in adapter.ips
-        if isinstance(ip.ip, str)
-    }
-    return [
-        ip.packed
-        for ip in sorted(addresses)
-        if not (ip.is_loopback or ip.is_unspecified or ip.is_multicast)
-    ]
-
-
-async def resolve(zc: Zeroconf, service_name: str) -> Device | None:
-    info = AsyncServiceInfo(SERVICE, service_name)
-    if not await info.async_request(zc, 1200):
-        return None
-    name = (info.properties.get(b"name") or b"Mesh").decode("utf-8", errors="replace")
-    name = "".join(char for char in name[:64] if char.isprintable()).strip()
-    pin = (info.properties.get(b"pin") or b"").decode("ascii", errors="replace")
-    addresses = tuple(info.parsed_addresses(IPVersion.V4Only))
-    if not addresses or not info.port or len(pin) != 64:
-        return None
-    return Device(name or "Mesh", addresses, info.port, pin)
 
 
 async def pair(
@@ -75,7 +48,9 @@ async def pair(
     key: asyncio.Task[str],
     sender: str = "Peer",
 ) -> None:
+    """Ask both humans to approve the same TLS connection before chatting."""
     try:
+        # Both ends of this TLS session get the same channel-binding bytes.
         binding = writer.get_extra_info("ssl_object").get_channel_binding("tls-unique")
         if not binding:
             raise ChatError("Could not create a verification code for this connection.")
@@ -100,69 +75,15 @@ async def pair(
         await close(writer)
 
 
-async def lobby(name: str) -> None:
-    addresses = local_addresses()
-    if not addresses:
-        raise ChatError("Connect to a local network first.")
-    instance = f"{uuid4().hex}.{SERVICE}"
-    async with (
-        listener("0.0.0.0") as (port, fingerprint, incoming),
-        AsyncZeroconf(ip_version=IPVersion.V4Only) as discovery,
-    ):
-        services: set[str] = set()
-
-        def changed(
-            zeroconf: Zeroconf,
-            service_type: str,
-            name: str,
-            state_change: ServiceStateChange,
-        ) -> None:
-            if name == instance:
-                return
-            if state_change is ServiceStateChange.Removed:
-                services.discard(name)
-            elif len(services) < 128:
-                services.add(name)
-
-        browser = AsyncServiceBrowser(discovery.zeroconf, SERVICE, handlers=[changed])
-        try:
-            await discovery.async_register_service(
-                ServiceInfo(
-                    SERVICE,
-                    instance,
-                    addresses=addresses,
-                    port=port,
-                    properties={
-                        "name": name.encode("utf-8")[:240].decode(
-                            "utf-8", errors="ignore"
-                        ),
-                        "pin": fingerprint,
-                    },
-                    server=f"{instance.split('.')[0]}.local.",
-                )
-            )
-            print(f"Mesh is running as {name}. Scanning nearby devices…", flush=True)
-            await asyncio.wait([incoming], timeout=1)
-
-            async def nearby() -> list[Device]:
-                results = await asyncio.gather(
-                    *(resolve(discovery.zeroconf, item) for item in sorted(services))
-                )
-                return [device for device in results if device is not None]
-
-            await select_device(nearby, incoming)
-        finally:
-            await browser.async_cancel()
-
-
 async def local_lobby(accounts: Accounts, username: str) -> None:
+    """Find users in other terminals through the shared local SQLite store."""
     session = uuid4().hex
     async with listener("127.0.0.1") as (port, fingerprint, incoming):
         accounts.advertise(session, username, port, fingerprint)
 
         async def refresh_presence() -> None:
             while True:
-                await asyncio.sleep(4)
+                await asyncio.sleep(PRESENCE_REFRESH_SECONDS)
                 accounts.advertise(session, username, port, fingerprint)
 
         async def nearby() -> list[Device]:
@@ -182,13 +103,14 @@ async def local_lobby(accounts: Accounts, username: str) -> None:
 
 
 @asynccontextmanager
-async def listener(bind: str):
+async def listener(
+    bind: str,
+) -> AsyncIterator[tuple[int, str, asyncio.Future[Connection]]]:
+    """Open a TLS listener and hand the first connection to the lobby."""
     with TemporaryDirectory() as temporary:
         context, fingerprint = host_context(Path(temporary))
 
-    incoming: asyncio.Future[tuple[asyncio.StreamReader, asyncio.StreamWriter]] = (
-        asyncio.get_running_loop().create_future()
-    )
+    incoming: asyncio.Future[Connection] = asyncio.get_running_loop().create_future()
 
     def accept(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         if not incoming.done():
@@ -218,7 +140,7 @@ async def listener(bind: str):
 
 async def select_device(
     nearby: Callable[[], Awaitable[list[Device]]],
-    incoming: asyncio.Future[tuple[asyncio.StreamReader, asyncio.StreamWriter]],
+    incoming: asyncio.Future[Connection],
     *,
     local: tuple[Accounts, str] | None = None,
 ) -> None:
@@ -236,28 +158,14 @@ async def select_device(
         print("Enter a number to chat, Enter to refresh, or q to quit.", flush=True)
         key = asyncio.create_task(terminal_line())
         try:
+            # A user can choose a contact while another terminal calls them.
             await asyncio.wait([key, incoming], return_when=asyncio.FIRST_COMPLETED)
             if incoming.done():
                 reader, writer = incoming.result()
                 sender = "Peer"
                 if local is not None:
                     accounts, own_session = local
-                    introduction = await asyncio.wait_for(
-                        read_line(reader), HANDSHAKE_TIMEOUT
-                    )
-                    if introduction is None or not re.fullmatch(
-                        rb"[0-9a-f]{32}", introduction
-                    ):
-                        raise ChatError(
-                            "This chat request needs Mesh 0.5.0 or later on both tabs."
-                        )
-                    remote_session = introduction.decode("ascii")
-                    username = accounts.active_user(remote_session)
-                    if username is None or remote_session == own_session:
-                        raise ChatError(
-                            "The other tab no longer has an active Mesh session."
-                        )
-                    sender = username
+                    sender = await read_local_sender(reader, accounts, own_session)
                 request = (
                     "Incoming chat request"
                     if sender == "Peer"
@@ -285,22 +193,45 @@ async def select_device(
             print("Choose a listed user.")
             continue
         device = devices[number - 1]
-        for ip in device.addresses:
-            try:
-                reader, writer = await connect(ip, device.port, device.fingerprint)
-            except (ChatError, OSError, TimeoutError):
-                continue
-            try:
-                if local is not None:
-                    await send_line(writer, local[1].encode("ascii"))
-                print(f"Chat request sent to {device.name}.", flush=True)
-                await pair(
-                    reader,
-                    writer,
-                    asyncio.create_task(terminal_line()),
-                    device.username or "Peer",
-                )
-            finally:
-                await close(writer)
+        local_session = local[1] if local else None
+        if await dial_device(device, local_session):
             return
         print(f"Could not connect to {device.name}. Refresh and try again.", flush=True)
+
+
+async def read_local_sender(
+    reader: asyncio.StreamReader, accounts: Accounts, own_session: str
+) -> str:
+    """Look up the caller's session ID in the shared local account store."""
+    introduction = await asyncio.wait_for(read_line(reader), HANDSHAKE_TIMEOUT)
+    if introduction is None or not re.fullmatch(rb"[0-9a-f]{32}", introduction):
+        raise ChatError("This chat request needs Mesh 0.5.0 or later on both tabs.")
+    remote_session = introduction.decode("ascii")
+    username = accounts.active_user(remote_session)
+    if username is None or remote_session == own_session:
+        raise ChatError("The other tab no longer has an active Mesh session.")
+    return username
+
+
+async def dial_device(device: Device, local_session: str | None) -> bool:
+    """Try the advertised addresses in order and stop once a connection opens."""
+    for ip in device.addresses:
+        try:
+            reader, writer = await connect(ip, device.port, device.fingerprint)
+        except (ChatError, OSError, TimeoutError):
+            continue
+
+        try:
+            if local_session is not None:
+                await send_line(writer, local_session.encode("ascii"))
+            print(f"Chat request sent to {device.name}.", flush=True)
+            await pair(
+                reader,
+                writer,
+                asyncio.create_task(terminal_line()),
+                device.username or "Peer",
+            )
+        finally:
+            await close(writer)
+        return True
+    return False

@@ -6,7 +6,9 @@ from pathlib import Path
 
 
 def config_dir() -> Path:
-    if override := os.environ.get("MESH_HOME"):
+    # Tests set MESH_HOME so they never touch your real accounts or profile.
+    override = os.environ.get("MESH_HOME")
+    if override:
         return Path(override).expanduser()
     if sys.platform == "darwin":
         return Path.home() / "Library" / "Application Support" / "Mesh"
