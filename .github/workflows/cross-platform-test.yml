@@ -1,0 +1,175 @@
+name: Mesh Cross-Platform Messaging Test
+on: workflow_dispatch
+permissions:
+  contents: read
+concurrency:
+  group: mesh-cross-platform
+  cancel-in-progress: false
+jobs:
+  messaging:
+    name: Mesh messaging (${{ matrix.side }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: windows-latest, side: windows, peer: linux}
+          - {runner: ubuntu-latest, side: linux, peer: windows}
+    env:
+      MESH_SIDE: ${{ matrix.side }}
+      MESH_NAME: mesh-${{ matrix.side }}-${{ github.run_id }}-${{ github.run_attempt }}
+      MESH_PEER_NAME: mesh-${{ matrix.peer }}-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: '3.12'
+      - run: uv sync --locked --no-dev
+      - name: Install Tailscale on Windows
+        if: matrix.side == 'windows'
+        run: choco install tailscale -y
+      - name: Install Tailscale on Ubuntu
+        if: matrix.side == 'linux'
+        shell: bash
+        run: curl -fsSL https://tailscale.com/install.sh | sh
+
+      - name: Connect Windows to Tailscale
+        if: matrix.side == 'windows'
+        id: windows_connect
+        timeout-minutes: 2
+        env:
+          TS_AUTHKEY: ${{ secrets.TAILSCALE_AUTHKEY }}
+        run: |
+          if (-not $env:TS_AUTHKEY) { throw 'TAILSCALE_AUTHKEY is required' }
+          $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
+          & $ts up --auth-key="$env:TS_AUTHKEY" --hostname="$env:MESH_NAME"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Connect Ubuntu to Tailscale
+        if: matrix.side == 'linux'
+        id: linux_connect
+        timeout-minutes: 2
+        shell: bash
+        env:
+          TS_AUTHKEY: ${{ secrets.TAILSCALE_AUTHKEY }}
+        run: |
+          : "${TS_AUTHKEY:?TAILSCALE_AUTHKEY is required}"
+          sudo tailscale up --auth-key="$TS_AUTHKEY" --hostname="$MESH_NAME"
+
+      - name: Discover the Ubuntu runner
+        if: matrix.side == 'windows'
+        timeout-minutes: 3
+        run: |
+          $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
+          uv run --locked --no-dev python scripts/cross_platform_discovery.py "$ts" "$env:MESH_NAME" "$env:MESH_PEER_NAME"
+          exit $LASTEXITCODE
+      - name: Discover the Windows runner
+        if: matrix.side == 'linux'
+        timeout-minutes: 3
+        shell: bash
+        run: uv run --locked --no-dev python scripts/cross_platform_discovery.py tailscale "$MESH_NAME" "$MESH_PEER_NAME"
+
+      - name: Restrict Windows ports to the expected peer
+        if: matrix.side == 'windows'
+        run: |
+          $name = "MeshCross-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $rule = @{
+            Direction = 'Inbound'
+            Protocol = 'TCP'
+            LocalPort = @(8765, 8766)
+            LocalAddress = $env:MESH_BIND
+          }
+          New-NetFirewallRule @rule -Name "$name-allow" -DisplayName "$name-allow" -RemoteAddress $env:MESH_PEER -Action Allow | Out-Null
+          New-NetFirewallRule @rule -Name "$name-block" -DisplayName "$name-block" -RemoteAddress ($env:MESH_BLOCKED -split ',') -Action Block | Out-Null
+      - name: Restrict Ubuntu ports to the expected peer
+        if: matrix.side == 'linux'
+        shell: bash
+        run: |
+          chain="mc-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          sudo iptables -N "$chain"
+          sudo iptables -A "$chain" -s "$MESH_PEER" -j ACCEPT
+          sudo iptables -A "$chain" -j DROP
+          sudo iptables -I INPUT -i tailscale0 -d "$MESH_BIND" -p tcp -m multiport --dports 8765,8766 -j "$chain"
+
+      - name: Test messaging on Windows
+        if: matrix.side == 'windows'
+        id: windows_test
+        timeout-minutes: 7
+        env:
+          MESH_SMOKE_KEY: ${{ secrets.TAILSCALE_AUTHKEY }}
+        run: |
+          uv run --locked --no-dev python -u scripts/cross_platform_chat.py --side windows --bind "$env:MESH_BIND" --peer "$env:MESH_PEER" --approve-test 2>&1 | Tee-Object -FilePath mesh-cross-platform.log
+          exit $LASTEXITCODE
+      - name: Test messaging on Ubuntu
+        if: matrix.side == 'linux'
+        id: linux_test
+        timeout-minutes: 7
+        env:
+          MESH_SMOKE_KEY: ${{ secrets.TAILSCALE_AUTHKEY }}
+        shell: bash
+        run: |
+          uv run --locked --no-dev python -u scripts/cross_platform_chat.py --side linux --bind "$MESH_BIND" --peer "$MESH_PEER" --approve-test 2>&1 | tee mesh-cross-platform.log
+
+      - name: Clean up Windows runner
+        if: always() && matrix.side == 'windows' && steps.windows_connect.outcome != 'skipped' && steps.windows_connect.outcome != ''
+        id: windows_cleanup
+        timeout-minutes: 1
+        run: |
+          $name = "MeshCross-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          try {
+            $rules = Get-NetFirewallRule -Name "$name-*" -ErrorAction SilentlyContinue
+            if ($rules) { $rules | Remove-NetFirewallRule }
+          } finally {
+            $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
+            & $ts logout
+            if ($LASTEXITCODE -ne 0) { throw 'Tailscale logout failed' }
+          }
+      - name: Clean up Ubuntu runner
+        if: always() && matrix.side == 'linux' && steps.linux_connect.outcome != 'skipped' && steps.linux_connect.outcome != ''
+        id: linux_cleanup
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          trap 'sudo tailscale logout' EXIT
+          chain="mc-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          if [[ -n "${MESH_BIND:-}" ]] && sudo iptables -C INPUT -i tailscale0 -d "$MESH_BIND" -p tcp -m multiport --dports 8765,8766 -j "$chain" 2>/dev/null; then
+            sudo iptables -D INPUT -i tailscale0 -d "$MESH_BIND" -p tcp -m multiport --dports 8765,8766 -j "$chain"
+          fi
+          if sudo iptables -S "$chain" >/dev/null 2>&1; then
+            sudo iptables -F "$chain"
+            sudo iptables -X "$chain"
+          fi
+
+      - name: Write final status
+        if: always()
+        shell: bash
+        env:
+          MESH_JOB_STATUS: ${{ job.status }}
+          MESH_WIN_EXCHANGE: ${{ steps.windows_test.outcome }}
+          MESH_LINUX_EXCHANGE: ${{ steps.linux_test.outcome }}
+          MESH_WIN_CLEANUP: ${{ steps.windows_cleanup.outcome }}
+          MESH_LINUX_CLEANUP: ${{ steps.linux_cleanup.outcome }}
+        run: |
+          if [[ "$MESH_SIDE" == windows ]]; then
+            exchange="$MESH_WIN_EXCHANGE"
+            cleanup="$MESH_WIN_CLEANUP"
+          else
+            exchange="$MESH_LINUX_EXCHANGE"
+            cleanup="$MESH_LINUX_CLEANUP"
+          fi
+          verdict=FAIL
+          if [[ "$MESH_JOB_STATUS" == success && "$exchange" == success && "$cleanup" == success ]]; then
+            verdict=PASS
+          fi
+          printf '\nCleanup: **%s**. Overall runner result: **%s**.\n' "${cleanup:-not run}" "$verdict" >> "$GITHUB_STEP_SUMMARY"
+          [[ "$verdict" == PASS ]]
+      - name: Upload sanitized test diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mesh-cross-platform-${{ matrix.side }}-${{ github.run_attempt }}
+          path: mesh-cross-platform.log
+          if-no-files-found: ignore
+          retention-days: 7

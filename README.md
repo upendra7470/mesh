@@ -133,3 +133,42 @@ check reconnection.
 Both scripts also support a disposable loopback run. From the repository, use
 `uv run python scripts/linux_chat.py --bind 127.0.0.1 --port 0 --seconds 60 --approve-test`.
 The listener prints a command for your second terminal.
+
+### Automated Windows ↔ Ubuntu runner test
+
+After the workflow is present on the default branch, open **Actions → Mesh
+Cross-Platform Messaging Test → Run workflow**, select the branch to test, and
+click **Run workflow**. With an authenticated GitHub CLI, the equivalent is:
+
+```sh
+gh workflow run cross-platform-test.yml --repo upendra7470/mesh --ref main
+```
+
+Set the existing repository secret `TAILSCALE_AUTHKEY` to a key that can enroll
+both runners in the same tailnet. Use an ephemeral, pre-authorized, reusable
+key scoped to test devices. The tailnet policy must allow the two test devices
+to connect on TCP 8765 (Mesh) and 8766 (coordination). No personal device needs
+to be online.
+
+Both matrix jobs start independently. They find each other by exact names
+derived from the run ID and attempt in the authenticated Tailscale peer list.
+Ubuntu opens a separate control stream to Windows over Tailscale. A bounded
+readiness handshake starts each Mesh session, and the jobs authenticate the control
+stream with challenge-response using the existing secret before comparing
+their TLS verification codes. Only the disposable test harness
+types `y`, after the codes match. Mesh still uses its normal sign-in, approval,
+and encrypted chat. Either direct or DERP connectivity can carry the traffic.
+
+Windows hosts twice to exercise reconnect, then Ubuntu hosts. Each side
+concurrently sends a unique challenge and a batch covering English, Telugu,
+emoji, punctuation, and a 4,096-byte message. Both sides check exact content
+and ordering, acknowledge the challenge, and verify that no extra messages
+arrive before shutdown.
+
+Open the job summaries for authentication, code comparison, message counts,
+integrity, reconnect, duration, and cleanup. A runner passes only after all
+three sessions and its cleanup succeed. Sanitized diagnostics are attached
+when generated. A discovery timeout usually means a key, device approval, or
+peer-visibility problem. A control timeout points to TCP 8766 or tailnet
+policy. A Mesh readiness or exchange failure points to TCP 8765, pairing, or
+the CLI. Re-run **all jobs**, since both runner names use the same attempt ID.
