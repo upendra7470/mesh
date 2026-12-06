@@ -1,0 +1,64 @@
+name: Mesh Linux Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mesh-linux-test
+  cancel-in-progress: true
+
+jobs:
+  linux-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout Mesh
+        uses: actions/checkout@v4
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v6
+
+      - name: Install Python
+        run: uv python install 3.12
+
+      - name: Install Mesh
+        run: uv tool install --python 3.12 .
+
+      - name: Verify Mesh
+        run: |
+          mesh --version
+          mesh online --help
+
+      - name: Install Tailscale
+        run: curl -fsSL https://tailscale.com/install.sh | sh
+
+      - name: Connect to Tailscale
+        env:
+          TS_AUTHKEY: ${{ secrets.TAILSCALE_AUTHKEY }}
+        run: |
+          sudo tailscale up \
+            --auth-key="$TS_AUTHKEY" \
+            --hostname=mesh-linux
+
+      - name: Verify network
+        run: |
+          tailscale status
+          tailscale ping --until-direct=false -c 5 100.79.252.14
+
+      - name: Start Linux Mesh chat
+        timeout-minutes: 16
+        run: |
+          export MESH_LINUX_IP="$(tailscale ip -4)"
+          echo "Linux IP: $MESH_LINUX_IP"
+          uv run --no-project --python 3.12 python -u scripts/linux_chat.py
+
+      - name: Cleanup
+        if: always()
+        run: |
+          if command -v tailscale >/dev/null; then
+            sudo tailscale logout
+          fi
