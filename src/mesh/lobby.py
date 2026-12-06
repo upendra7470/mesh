@@ -1,0 +1,227 @@
+"""Discover Mesh devices over mDNS and verify chat sessions in person."""
+
+import asyncio
+import ipaddress
+from dataclasses import dataclass
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+
+import ifaddr
+from zeroconf import IPVersion, ServiceInfo, ServiceStateChange, Zeroconf
+from zeroconf.asyncio import AsyncServiceBrowser, AsyncServiceInfo, AsyncZeroconf
+
+from mesh.chat import (
+    HANDSHAKE_TIMEOUT,
+    MAX_MESSAGE,
+    ChatError,
+    close,
+    connect,
+    conversation,
+    host_context,
+    read_line,
+    send_line,
+    terminal_line,
+)
+
+SERVICE = "_mesh-chat._tcp.local."
+PAIR_TIMEOUT = 60
+
+
+@dataclass(frozen=True, slots=True)
+class Device:
+    name: str
+    addresses: tuple[str, ...]
+    port: int
+    fingerprint: str
+
+
+def local_addresses() -> list[bytes]:
+    addresses = {
+        ipaddress.IPv4Address(ip.ip)
+        for adapter in ifaddr.get_adapters()
+        for ip in adapter.ips
+        if isinstance(ip.ip, str)
+    }
+    return [
+        ip.packed
+        for ip in sorted(addresses)
+        if not (ip.is_loopback or ip.is_unspecified or ip.is_multicast)
+    ]
+
+
+async def resolve(zc: Zeroconf, service_name: str) -> Device | None:
+    info = AsyncServiceInfo(SERVICE, service_name)
+    if not await info.async_request(zc, 1200):
+        return None
+    name = (info.properties.get(b"name") or b"Mesh").decode("utf-8", errors="replace")
+    name = "".join(char for char in name[:64] if char.isprintable()).strip()
+    pin = (info.properties.get(b"pin") or b"").decode("ascii", errors="replace")
+    addresses = tuple(info.parsed_addresses(IPVersion.V4Only))
+    if not addresses or not info.port or len(pin) != 64:
+        return None
+    return Device(name or "Mesh", addresses, info.port, pin)
+
+
+async def pair(
+    reader: asyncio.StreamReader, writer: asyncio.StreamWriter, key: asyncio.Task[str]
+) -> None:
+    try:
+        binding = writer.get_extra_info("ssl_object").get_channel_binding("tls-unique")
+        if not binding:
+            raise ChatError("Could not create a verification code for this connection.")
+        digest = sha256(b"mesh-chat verification v1" + binding).digest()
+        code = int.from_bytes(digest[:8], "big") % 100_000_000
+        print(f"Verification code: {code:08d}", flush=True)
+        print(
+            "Compare the code on both devices. If it matches, type y and press Enter.",
+            flush=True,
+        )
+        if (await asyncio.wait_for(key, PAIR_TIMEOUT)).strip().lower() != "y":
+            print("Chat declined.", flush=True)
+            return
+        await send_line(writer, b"approve")
+        if await asyncio.wait_for(read_line(reader), PAIR_TIMEOUT) != b"approve":
+            print("The other device declined the chat.", flush=True)
+            return
+        await conversation(reader, writer)
+    finally:
+        if not key.done():
+            key.cancel()
+        await close(writer)
+
+
+async def lobby(name: str) -> None:
+    addresses = local_addresses()
+    if not addresses:
+        raise ChatError("Connect to a local network first.")
+    instance = f"{uuid4().hex}.{SERVICE}"
+    with TemporaryDirectory() as temporary:
+        context, fingerprint = host_context(Path(temporary))
+
+    incoming: asyncio.Future[tuple[asyncio.StreamReader, asyncio.StreamWriter]] = (
+        asyncio.get_running_loop().create_future()
+    )
+
+    def accept(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        if not incoming.done():
+            incoming.set_result((reader, writer))
+        else:
+            writer.close()
+
+    server = await asyncio.start_server(
+        accept,
+        "0.0.0.0",
+        0,
+        ssl=context,
+        limit=MAX_MESSAGE,
+        backlog=8,
+        ssl_handshake_timeout=HANDSHAKE_TIMEOUT,
+    )
+    try:
+        port = server.sockets[0].getsockname()[1]
+        async with AsyncZeroconf(ip_version=IPVersion.V4Only) as discovery:
+            services: set[str] = set()
+
+            def changed(
+                zeroconf: Zeroconf,
+                service_type: str,
+                name: str,
+                state_change: ServiceStateChange,
+            ) -> None:
+                if name == instance:
+                    return
+                if state_change is ServiceStateChange.Removed:
+                    services.discard(name)
+                elif len(services) < 128:
+                    services.add(name)
+
+            browser = AsyncServiceBrowser(
+                discovery.zeroconf, SERVICE, handlers=[changed]
+            )
+            try:
+                await discovery.async_register_service(
+                    ServiceInfo(
+                        SERVICE,
+                        instance,
+                        addresses=addresses,
+                        port=port,
+                        properties={
+                            "name": name.encode("utf-8")[:240].decode(
+                                "utf-8", errors="ignore"
+                            ),
+                            "pin": fingerprint,
+                        },
+                        server=f"{instance.split('.')[0]}.local.",
+                    )
+                )
+                print(
+                    f"Mesh is running as {name}. Scanning nearby devices…", flush=True
+                )
+                await asyncio.wait([incoming], timeout=1)
+                await select_device(discovery.zeroconf, services, incoming)
+            finally:
+                await browser.async_cancel()
+    finally:
+        server.close()
+        if incoming.done() and not incoming.cancelled():
+            await close(incoming.result()[1])
+        else:
+            incoming.cancel()
+        await server.wait_closed()
+
+
+async def select_device(
+    zc: Zeroconf,
+    services: set[str],
+    incoming: asyncio.Future[tuple[asyncio.StreamReader, asyncio.StreamWriter]],
+) -> None:
+    while True:
+        discovered = await asyncio.gather(
+            *(resolve(zc, item) for item in sorted(services))
+        )
+        devices = sorted(
+            (d for d in discovered if d is not None), key=lambda d: d.name.lower()
+        )
+        print("\nNearby Mesh devices", flush=True)
+        for number, device in enumerate(devices, 1):
+            print(f"  {number}. {device.name} ({device.addresses[0]})", flush=True)
+        if not devices:
+            print("  No devices found. Run mesh start on the other device.", flush=True)
+        print("Enter a number to chat, Enter to refresh, or q to quit.", flush=True)
+        key = asyncio.create_task(terminal_line())
+        try:
+            await asyncio.wait([key, incoming], return_when=asyncio.FIRST_COMPLETED)
+            if incoming.done():
+                print("\nIncoming chat request.", flush=True)
+                if key.done():
+                    key = asyncio.create_task(terminal_line())
+                await pair(*incoming.result(), key)
+                return
+            choice = key.result()
+        finally:
+            if not key.done():
+                key.cancel()
+        if not choice or choice.strip().lower() == "q":
+            return
+        choice = choice.strip()
+        if not choice:
+            continue
+        if not choice.isascii() or not choice.isdecimal() or len(choice) > 3:
+            print("Choose a listed device.")
+            continue
+        number = int(choice)
+        if not 1 <= number <= len(devices):
+            print("Choose a listed device.")
+            continue
+        device = devices[number - 1]
+        for ip in device.addresses:
+            try:
+                reader, writer = await connect(ip, device.port, device.fingerprint)
+            except (ChatError, OSError, TimeoutError):
+                continue
+            print(f"Chat request sent to {device.name}.", flush=True)
+            await pair(reader, writer, asyncio.create_task(terminal_line()))
+            return
+        print(f"Could not connect to {device.name}. Refresh and try again.", flush=True)

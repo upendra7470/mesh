@@ -14,31 +14,35 @@ uv tool install .
 
 You can also replace `mesh` with `uv run mesh` when running from the repo.
 
-## Chat in two terminals
+## Chat on Mac and Windows
 
-1. In the first terminal, run `mesh chat`. Copy the value after `Invite:`.
-2. In the second terminal, run `mesh join` and paste that invite at the prompt.
-3. Type a message and press Enter. Type `/quit` to close the chat.
-
-## Chat on two devices
-
-Connect both devices to the same Wi-Fi network. On the host, replace the
-example address with the host's local IPv4 address.
+Install Mesh on both computers and connect them to the same Wi-Fi or wired LAN.
+Run this on both:
 
 ```sh
-mesh chat --bind 192.168.1.42
+mesh start
 ```
 
-Share the invite privately. The other device runs `mesh join` and pastes it.
-Some guest networks block device-to-device connections. If the host firewall
-blocks the connection, use `--port 8765` and allow that port on the local network.
+Mesh uses your computer's hostname. To choose a friendlier name, run
+`mesh start --name My-Mac`.
 
-Each invitation contains the host's TLS certificate fingerprint and a random
-secret. The invite admits one peer. Anyone who gets the invite can use it,
-so share it over a trusted channel. Mesh uses TLS 1.3 and keeps no chat history.
+1. On either computer, press Enter to refresh the nearby device list if needed.
+2. Type the other device's number and press Enter. The other terminal shows an incoming request.
+3. Compare the eight-digit verification code shown on both screens or over a trusted call.
+   If the codes match, type `y` on both devices to approve.
+4. Type a message and press Enter. Use `/quit` to end the chat.
 
-The original local profile command, `mesh start --name laptop`, remains available
-and is optional.
+Mesh uses mDNS to find other devices on the LAN. If the list stays empty,
+check that both apps are running and that the network allows local discovery
+and device-to-device connections. Mesh keeps no chat history.
+
+### Manual connection
+
+If discovery is unavailable, run `mesh chat --bind <your-local-ip>` on the host.
+Share the printed invite privately. On the other device, run `mesh join` and
+paste the invite. To test on one computer, use `mesh chat` without `--bind`.
+
+Use `mesh profile --name My-Mac` to update the local profile without opening the lobby.
 
 ## Development
 

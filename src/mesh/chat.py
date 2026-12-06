@@ -242,25 +242,31 @@ async def join(invite: str) -> None:
     except ValueError as error:
         raise ChatError("Paste the entire invite printed by the host.") from error
 
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    context.minimum_version = ssl.TLSVersion.TLSv1_3
-    context.check_hostname = False
-    context.verify_mode = (
-        ssl.CERT_NONE
-    )  # Verify the invitation's pin before sending the token.
-    reader, writer = await asyncio.wait_for(
-        asyncio.open_connection(ip, port, ssl=context, limit=MAX_MESSAGE),
-        HANDSHAKE_TIMEOUT,
-    )
+    reader, writer = await connect(ip, port, fingerprint)
     try:
-        certificate = writer.get_extra_info("ssl_object").getpeercert(binary_form=True)
-        if not certificate or not hmac.compare_digest(
-            sha256(certificate).hexdigest(), fingerprint
-        ):
-            raise ChatError("The host certificate does not match the invite.")
         await send_line(writer, token.encode("ascii"))
         if await asyncio.wait_for(read_line(reader), HANDSHAKE_TIMEOUT) != b"ok":
             raise ChatError("The host declined this invite.")
         await conversation(reader, writer)
     finally:
         await close(writer)
+
+
+async def connect(
+    ip: str, port: int, fingerprint: str
+) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    reader, writer = await asyncio.wait_for(
+        asyncio.open_connection(ip, port, ssl=context, limit=MAX_MESSAGE),
+        HANDSHAKE_TIMEOUT,
+    )
+    certificate = writer.get_extra_info("ssl_object").getpeercert(binary_form=True)
+    if not certificate or not hmac.compare_digest(
+        sha256(certificate).hexdigest(), fingerprint
+    ):
+        await close(writer)
+        raise ChatError("The host certificate does not match the invite.")
+    return reader, writer
