@@ -12,10 +12,10 @@ from mesh.accounts import AccountError, Accounts
 from mesh.chat import ChatError, address, host, join
 from mesh.config import config_dir
 from mesh.discovery import lan_lobby
+from mesh.hybrid import hybrid_lobby
 from mesh.identity import ProfileError, save_identity
 from mesh.lobby import local_lobby
 from mesh.offline import DIRECT_PORT, direct_chat, offline_ip, online_ip
-from mesh.online import online_lobby, read_tailnet
 
 
 def read_password(prompt: str) -> str:
@@ -51,11 +51,10 @@ def start_chat(lan: bool, local: bool) -> None:
     if lan:
         asyncio.run(lan_lobby(username))
         return
-    tailnet = None if local else read_tailnet()
-    if tailnet:
-        asyncio.run(online_lobby(tailnet, username))
-    else:
+    if local:
         asyncio.run(local_lobby(accounts, username))
+    else:
+        asyncio.run(hybrid_lobby(accounts, username))
 
 
 def build_parser() -> argparse.ArgumentParser:

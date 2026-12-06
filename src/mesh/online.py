@@ -13,8 +13,8 @@ from ipaddress import IPv4Address
 from pathlib import Path
 
 from mesh.chat import ChatError, close, connect, read_line
-from mesh.lobby import PRESENCE_PROTOCOL, Device, listener, select_device
-from mesh.offline import DIRECT_PORT, TAILSCALE_IPV4
+from mesh.lobby import PRESENCE_PROTOCOL, Device
+from mesh.offline import TAILSCALE_IPV4
 
 DISCOVERY_TIMEOUT = 3
 MAX_PARALLEL_DISCOVERY = 16
@@ -103,27 +103,16 @@ async def discover_user(ip: str, port: int) -> Device | None:
         return None
 
 
-async def online_lobby(tailnet: Tailnet, username: str) -> None:
-    """Advertise presence and accept chat requests while looking up peers."""
-    async with listener(tailnet.address, DIRECT_PORT, username=username) as (
-        port,
-        _,
-        incoming,
-    ):
-        print(
-            f"Signed in as {username}. Looking for Mesh users on Tailscale.", flush=True
-        )
-        limit = asyncio.Semaphore(MAX_PARALLEL_DISCOVERY)
+async def discover_tailnet_users(port: int) -> list[Device]:
+    """Check only devices listed by the connected Tailscale client."""
+    current = await asyncio.to_thread(read_tailnet)
+    if current is None:
+        return []
+    limit = asyncio.Semaphore(MAX_PARALLEL_DISCOVERY)
 
-        async def check_peer(ip: str) -> Device | None:
-            async with limit:
-                return await discover_user(ip, port)
+    async def check_peer(ip: str) -> Device | None:
+        async with limit:
+            return await discover_user(ip, port)
 
-        async def nearby() -> list[Device]:
-            current = await asyncio.to_thread(read_tailnet)
-            if current is None:
-                return []
-            results = await asyncio.gather(*(check_peer(ip) for ip in current.peers))
-            return [device for device in results if device is not None]
-
-        await select_device(nearby, incoming, online_username=username)
+    results = await asyncio.gather(*(check_peer(ip) for ip in current.peers))
+    return [device for device in results if device is not None]
