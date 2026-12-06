@@ -6,10 +6,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: mesh-windows-test
+  cancel-in-progress: true
+
 jobs:
   windows-test:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
 
     steps:
       - name: Checkout Mesh
@@ -25,7 +29,9 @@ jobs:
         run: uv tool install --python 3.12 .
 
       - name: Verify Mesh
-        run: mesh --help
+        run: |
+          mesh --version
+          mesh online --help
 
       - name: Install Tailscale
         run: choco install tailscale -y
@@ -38,25 +44,33 @@ jobs:
           & $ts up --auth-key="$env:TS_AUTHKEY" --hostname=mesh-windows
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Verify Tailscale connection
+      - name: Verify network
         run: |
           $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
           & $ts status
-          & $ts ip -4
-
-      - name: Ping MacBook
-        run: |
-          $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
           & $ts ping --until-direct=false --c=5 100.79.252.14
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Keep Windows sandbox online
+      - name: Configure Mesh firewall
         run: |
-          Write-Host "Windows sandbox is online for 15 minutes"
-          Start-Sleep -Seconds 900
+          New-NetFirewallRule `
+            -DisplayName "Mesh Test Chat" `
+            -Direction Inbound `
+            -Protocol TCP `
+            -LocalPort 8765 `
+            -RemoteAddress 100.79.252.14 `
+            -Action Allow
 
-      - name: Disconnect Tailscale
+      - name: Start Windows Mesh chat
+        timeout-minutes: 15
+        run: |
+          $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
+          $env:MESH_WINDOWS_IP = (& $ts ip -4).Trim()
+          uv run --no-project --python 3.12 python -u scripts/windows_chat.py
+
+      - name: Cleanup
         if: always()
         run: |
+          Remove-NetFirewallRule -DisplayName "Mesh Test Chat" -ErrorAction SilentlyContinue
           $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
           if (Test-Path $ts) { & $ts logout }
