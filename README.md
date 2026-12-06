@@ -16,22 +16,37 @@ Run `mesh --version` to check the install. If `mesh` is missing from your
 terminal, run `uv tool update-shell` and open a fresh terminal. If you're
 developing Mesh, you can run it from the repository with `uv run mesh`.
 
-## Chat across different Wi-Fi networks
+## Chat with `mesh start`
 
-1. Connect both computers to the same Tailscale network. They can use different
-   Wi-Fi networks. Mesh uses the installed Tailscale CLI to find the other devices.
-2. On each computer, run `mesh register` once. Enter a username, a password,
-   and the same password again. Existing Mesh accounts work too.
-3. On both computers, run `mesh start` and sign in. Either person can select
-   the other username by number. Press Enter to refresh if the other user
-   signed in after you.
-4. Compare the verification codes. Type `y` on both sides if they match, then
-   send messages.
+1. On each computer, run `mesh register` once. Enter a username, password, and
+   password confirmation. Existing Mesh accounts work too.
+2. Run `mesh start` on both computers and sign in. Mesh shows users it can
+   reach on the local network or through Tailscale. Press Enter to refresh
+   when someone starts after you.
+3. Either person can choose the other username by number. Compare the
+   eight-digit codes and type `y` on both sides if they match. Then chat.
 
-Mesh listens on the Tailscale address and checks known online peers on TCP
-port 8765. The Tailscale network policy and device firewalls must allow that
-connection. For a two-tab test while Tailscale is running, use `mesh start --local`
-in both tabs.
+### How Mesh chooses a connection
+
+- **Local:** Mesh discovers users on the same IPv4 LAN. Local chat works
+  without internet when the network permits device-to-device traffic and
+  multicast discovery.
+- **Across networks:** Connect both computers to the same Tailscale network.
+  Mesh uses the local Tailscale client to locate users and reach them over
+  the internet. An internet route has no Wi-Fi radio-distance limit.
+- **When both routes exist:** Mesh groups routes by the same TLS certificate,
+  tries the LAN before the internet, and tries the alternate route when the
+  first connection fails to open or verify. An interrupted chat needs to
+  be started again.
+
+Chat runs over TLS between the two Mesh processes, after the two people
+compare and approve the session code. Mesh runs no messaging server.
+Tailscale handles network coordination and can relay encrypted traffic for
+internet mode. Accounts are local and display names are not global identities.
+
+For internet discovery, the network policy and device firewall must allow
+TCP port 8765 between the Tailscale devices. For two tabs on one computer,
+use `mesh start --local` in both.
 
 ## Chat in two tabs on the same computer
 

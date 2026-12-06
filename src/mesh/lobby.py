@@ -2,6 +2,7 @@
 
 import asyncio
 import re
+import ssl
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -27,6 +28,7 @@ from mesh.chat import (
 PAIR_TIMEOUT = 60
 PRESENCE_REFRESH_SECONDS = 4
 PRESENCE_PROTOCOL = "mesh-presence/1"
+CHAT_PROTOCOL = "mesh-chat/2"
 
 # Asyncio gives us a reader for bytes coming in and a writer for bytes going out.
 type Connection = tuple[asyncio.StreamReader, asyncio.StreamWriter]
@@ -41,6 +43,7 @@ class Device:
     port: int
     fingerprint: str
     username: str | None = None
+    fallback_routes: tuple["Device", ...] = ()
 
 
 async def pair(
@@ -118,16 +121,21 @@ async def listener(
     port: int = 0,
     *,
     username: str | None = None,
+    tls_identity: tuple[ssl.SSLContext, str] | None = None,
+    allowed_local_ips: frozenset[str] | None = None,
 ) -> AsyncIterator[tuple[int, str, asyncio.Future[Connection]]]:
     """Open a TLS listener and hand the first connection to the lobby."""
-    with TemporaryDirectory() as temporary:
-        context, fingerprint = host_context(Path(temporary))
+    if tls_identity is None:
+        with TemporaryDirectory() as temporary:
+            context, fingerprint = host_context(Path(temporary))
+    else:
+        context, fingerprint = tls_identity
 
     incoming: asyncio.Future[Connection] = asyncio.get_running_loop().create_future()
 
     presence_tasks: set[asyncio.Task[None]] = set()
     if username is not None:
-        context.set_alpn_protocols([PRESENCE_PROTOCOL])
+        context.set_alpn_protocols([PRESENCE_PROTOCOL, CHAT_PROTOCOL])
 
     async def announce(writer: asyncio.StreamWriter, name: str) -> None:
         try:
@@ -138,6 +146,12 @@ async def listener(
             await close(writer)
 
     def accept(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        if (
+            allowed_local_ips is not None
+            and writer.get_extra_info("sockname")[0] not in allowed_local_ips
+        ):
+            writer.close()
+            return
         protocol = writer.get_extra_info("ssl_object").selected_alpn_protocol()
         if username is not None and protocol == PRESENCE_PROTOCOL:
             if len(presence_tasks) >= 16:
@@ -178,6 +192,7 @@ async def select_device(
     *,
     local: tuple[Accounts, str] | None = None,
     online_username: str | None = None,
+    internet_port: int | None = None,
 ) -> None:
     while True:
         devices = sorted(await nearby(), key=lambda device: device.name.lower())
@@ -214,7 +229,19 @@ async def select_device(
                 print(f"\n{request}.", flush=True)
                 if key.done():
                     key = asyncio.create_task(terminal_line())
-                await pair(reader, writer, key, sender, introduce_as=online_username)
+                tls = writer.get_extra_info("ssl_object")
+                local_port = writer.get_extra_info("sockname")[1]
+                supports_names = (
+                    tls.selected_alpn_protocol() == CHAT_PROTOCOL
+                    or local_port == internet_port
+                )
+                await pair(
+                    reader,
+                    writer,
+                    key,
+                    sender,
+                    introduce_as=online_username if supports_names else None,
+                )
                 return
             choice = key.result()
         finally:
@@ -257,24 +284,35 @@ async def dial_device(
     device: Device, local_session: str | None, online_username: str | None
 ) -> bool:
     """Try the advertised addresses in order and stop once a connection opens."""
-    for ip in device.addresses:
-        try:
-            reader, writer = await connect(ip, device.port, device.fingerprint)
-        except (ChatError, OSError, TimeoutError):
-            continue
+    for route in (device, *device.fallback_routes):
+        for ip in route.addresses:
+            try:
+                reader, writer = await connect(
+                    ip,
+                    route.port,
+                    route.fingerprint,
+                    protocol=CHAT_PROTOCOL if online_username else None,
+                )
+            except (ChatError, OSError, TimeoutError):
+                continue
 
-        try:
-            if local_session is not None:
-                await send_line(writer, local_session.encode("ascii"))
-            print(f"Chat request sent to {device.name}.", flush=True)
-            await pair(
-                reader,
-                writer,
-                asyncio.create_task(terminal_line()),
-                device.username or "Peer",
-                introduce_as=online_username,
-            )
-        finally:
-            await close(writer)
-        return True
+            try:
+                if local_session is not None:
+                    await send_line(writer, local_session.encode("ascii"))
+                tls = writer.get_extra_info("ssl_object")
+                supports_names = (
+                    route.username is not None
+                    or tls.selected_alpn_protocol() == CHAT_PROTOCOL
+                )
+                print(f"Chat request sent to {device.name}.", flush=True)
+                await pair(
+                    reader,
+                    writer,
+                    asyncio.create_task(terminal_line()),
+                    device.username or "Peer",
+                    introduce_as=online_username if supports_names else None,
+                )
+            finally:
+                await close(writer)
+            return True
     return False
