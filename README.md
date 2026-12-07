@@ -1,72 +1,93 @@
 # Mesh
 
-**Private, peer-to-peer chat from your terminal.** Mesh discovers people on your local network and can reach them across networks through Tailscale. It runs on Windows, macOS, and Linux and requires no Mesh messaging server.
+**Private, peer-to-peer chat in your terminal.**
 
-[Standard CI](https://github.com/upendra7470/mesh/actions/workflows/ci.yml) · [Live compatibility results](https://github.com/upendra7470/mesh/actions/runs/47684638062) · [Learning guide](docs/learning-guide.md)
+Windows · macOS · Linux
 
-## Install
+[Quick start](#quick-start) · [Connection modes](#connection-modes) · [Live test results](#verified-compatibility) · [Learning guide](docs/learning-guide.md)
 
-Mesh requires Python 3.12 or later and [uv](https://docs.astral.sh/uv/).
+```text
+$ mesh start
 
-**From this private repository**, with GitHub access configured:
+Online Mesh users
+  1. chintu
 
-```sh
-uv tool install --reinstall "git+https://github.com/upendra7470/mesh.git@main"
+Connected. Chatting with chintu.
+[18:24] chintu: Hello from the other side.
 ```
 
-**From a wheel**, run the following from the download folder. Replace the filename if your build has a different version. Wheel installation requires no GitHub account. Internet access may be needed to fetch dependencies.
+## Quick start
 
-```sh
-uv tool install --reinstall ./mesh_lan-0.9.0-py3-none-any.whl
+**Install once.** Use Python 3.12+ and [uv](https://docs.astral.sh/uv/). Choose the command that matches how you received Mesh.
+
+| Source | Install command |
+| --- | --- |
+| Private GitHub repository | `uv tool install --reinstall "git+https://github.com/upendra7470/mesh.git@main"` |
+| Downloaded wheel | `uv tool install --reinstall ./mesh_lan-0.9.0-py3-none-any.whl` |
+
+Run the wheel command from the download folder and use the actual filename. A wheel requires no GitHub account. Its dependencies may need an internet connection during installation.
+
+**On both computers**
+
+1. Run `mesh register` once and choose a password of at least eight characters.
+2. Run `mesh start`, sign in, and pick the other username. Press Enter to refresh the list.
+3. Compare the eight-digit codes through a trusted channel. If they match, both type `y` and chat.
+
+| Verify install | Chat commands |
+| --- | --- |
+| `mesh --version` | `/who` shows the peer · `/help` lists commands · `/quit` disconnects |
+
+If the shell cannot find `mesh`, run `uv tool update-shell` and open a new terminal.
+
+## How a connection works
+
+```mermaid
+flowchart TD
+    A["Sign in and select a peer"] --> B{"Available route"}
+    B -->|"Preferred"| C["Local IPv4 LAN"]
+    B -->|"Across networks"| D["Tailscale"]
+    C -->|"LAN connection fails"| D
+    C --> E["Compare verification codes"]
+    D --> E
+    E --> F["Approve and exchange TLS-encrypted messages"]
 ```
 
-Run `mesh --version` to verify the install. If your terminal cannot find `mesh`, run `uv tool update-shell` and open a new terminal.
+Mesh discovers users through multicast DNS on the LAN and the Tailscale client across networks. Alternate routes are grouped by TLS certificate. Route fallback happens before pairing. Start a new chat if an active connection drops.
 
-## Start a chat
+| Privacy | Scope |
+| --- | --- |
+| TLS between Mesh processes · Local accounts with salted scrypt password hashes · No saved chat history | One-to-one · One line per message · Up to 4,096 bytes per message |
 
-1. Run `mesh register` once on each computer. Choose a username and a password of at least eight characters.
-2. Run `mesh start` on both computers and sign in. Select the other user's number. Press Enter to refresh the list if they just signed in.
-3. Compare the eight-digit verification codes through a trusted channel. If they match, type `y` on both ends, then send a message.
-
-During a chat, use `/who` to see the connected user, `/help` to list commands, or `/quit` to disconnect.
+Mesh requires no messaging server. A Tailscale route can carry encrypted traffic through a relay.
 
 ## Connection modes
 
-| Use case | Command | Requirements |
+| Situation | Command | Network requirement |
 | --- | --- | --- |
-| Automatic discovery and route selection | `mesh start` | A shared IPv4 LAN, a shared Tailscale network, or both |
-| Offline LAN discovery | `mesh start --lan` | Same IPv4 LAN with device-to-device traffic and multicast DNS allowed |
-| Two terminals on one computer | `mesh start --local` | Separate usernames in the shared local account store |
-| Offline chat by IP | `mesh offline --bind HOST_IP` | An IPv4 link between devices. Run the printed command on the second device |
-| Tailscale chat by IP | `mesh online --bind HOST_TAILSCALE_IP` | Both devices on the same tailnet. Run the printed command on the second device |
-| Direct connection by invite | `mesh chat --bind HOST_IP`, then `mesh join` | A reachable host address and a privately shared invite |
+| Let Mesh choose | `mesh start` | Shared IPv4 LAN or tailnet |
+| Discover peers offline | `mesh start --lan` | Same IPv4 LAN with multicast DNS |
+| Test in two terminals | `mesh start --local` | Two local usernames on one computer |
+| Connect offline by IP | `mesh offline --bind HOST_IP` | Reachable IPv4 address |
+| Connect over Tailscale by IP | `mesh online --bind HOST_TAILSCALE_IP` | Shared tailnet with TCP 8765 allowed by default |
+| Share a direct invite | `mesh chat --bind HOST_IP` → `mesh join` | Reachable host and a privately shared invite |
 
-For an offline LAN test, install Mesh first. Keep both devices connected to the LAN, disconnect its internet uplink, and turn off Tailscale. Run `mesh start --lan` on both devices and verify discovery, message delivery in both directions, and a fresh connection after `/quit`. When multicast discovery is unavailable, use the direct offline command. Its default TCP port is 8765.
+For either direct-by-IP mode, run the command printed by the host on the second computer. Use `--port` to override the default port.
 
-For chat across networks, the tailnet policy and the host firewall must allow TCP 8765. The selected port can be changed in direct modes with `--port`.
-
-## How Mesh works
-
-Mesh discovers peers through multicast DNS on an IPv4 LAN and through the installed Tailscale client across networks. It groups endpoints that share a TLS certificate, prefers a LAN route, and can try a Tailscale route if the LAN connection fails to open or verify. Start a new chat if an established session drops.
-
-Messages travel over TLS between the two Mesh processes. Tailscale can relay encrypted traffic when a direct network path is unavailable. Passwords stay on the device as salted scrypt hashes, display names are local, and Mesh keeps no chat history. Chats are one-to-one and line-oriented, with a 4,096-byte limit per message.
+**Test offline on two devices.** Install Mesh first. Keep the LAN connected, disconnect its internet uplink, switch off Tailscale, then run `mesh start --lan` on both. Check discovery, messages in both directions, and reconnect after `/quit`.
 
 ## Verified compatibility
 
-The [full live integration run](https://github.com/upendra7470/mesh/actions/runs/47684638062) passed all six Tailscale pairings on independent GitHub-hosted runners.
+All six pairings passed in the [live Tailscale test run](https://github.com/upendra7470/mesh/actions/runs/47684638062), using independent GitHub-hosted runners.
 
-| Peer A | Peer B | Result |
-| --- | --- | --- |
-| Windows | Windows | Pass |
-| Ubuntu | Ubuntu | Pass |
-| macOS | macOS | Pass |
-| Windows | Ubuntu | Pass |
-| Windows | macOS | Pass |
-| Ubuntu | macOS | Pass |
+| Peer A ↓ / Peer B → | Windows | macOS | Ubuntu |
+| --- | :---: | :---: | :---: |
+| **Windows** | ✓ | ✓ | ✓ |
+| **macOS** | ✓ | ✓ | ✓ |
+| **Ubuntu** | ✓ | ✓ | ✓ |
 
-Each pair checked verification-code matching, both hosting directions, reconnect, and ordered concurrent delivery of English, Telugu, emoji, punctuation, and 4,096-byte messages. The offline LAN test above checks discovery on a real local network separately.
+The live suite checks both hosting directions, code matching, reconnect, and ordered concurrent delivery with English, Telugu, emoji, punctuation, and 4,096-byte messages. The offline LAN procedure exercises a separate path.
 
-## Development and testing
+## Development
 
 ```sh
 uv sync --locked --dev
@@ -77,24 +98,27 @@ uv run pytest
 uv build
 ```
 
-Use `uv run mesh` to run the source checkout. See the [learning guide](docs/learning-guide.md) for a walkthrough from sign-in to message delivery.
+Run the source checkout with `uv run mesh`. Follow a message through the code in the [learning guide](docs/learning-guide.md).
 
-### Live runner tests
+<details>
+<summary>Live integration and smoke tests</summary>
 
-The [full platform workflow](.github/workflows/full-platform-test.yml) runs one selected pairing or all six. It requires the repository secret `TAILSCALE_AUTHKEY` with an ephemeral, pre-authorized, reusable key. The test devices need tailnet access to TCP 8765 for Mesh and TCP 8766 for coordination. macOS runners use the headless Tailscale daemon and peer-scoped PF rules.
+The [full platform workflow](.github/workflows/full-platform-test.yml) supports one pairing or all six. Configure `TAILSCALE_AUTHKEY` with an ephemeral, pre-authorized, reusable key. Allow TCP **8765** for chat and **8766** for test coordination. macOS runners use the headless Tailscale daemon with peer-scoped PF rules.
 
 ```sh
 gh workflow run full-platform-test.yml --repo upendra7470/mesh --ref main -f combination=windows-macos
 gh workflow run full-platform-test.yml --repo upendra7470/mesh --ref main -f combination=all
 ```
 
-The earlier [Windows–Ubuntu workflow](.github/workflows/cross-platform-test.yml) and manual [Windows](.github/workflows/windows-test.yml) and [Linux](.github/workflows/linux-test.yml) smoke tests remain available. For a manual smoke test, set `peer_ip` to your test computer's Tailscale IPv4 address, compare its verification code with the runner's, and complete the printed challenge. Set `minimum_sessions` to 2 to check reconnection. A disposable local listener is also available:
+| Test | How to run |
+| --- | --- |
+| Dedicated Windows ↔ Ubuntu | Dispatch the [two-runner workflow](.github/workflows/cross-platform-test.yml) |
+| Manual Windows or Linux smoke test | Dispatch the [Windows workflow](.github/workflows/windows-test.yml) or [Linux workflow](.github/workflows/linux-test.yml). Set `peer_ip`, compare codes, and complete the printed challenge. Set `minimum_sessions` to 2 to check reconnect |
+| Local smoke listener | `uv run python scripts/linux_chat.py --bind 127.0.0.1 --port 0 --seconds 60 --approve-test` |
 
-```sh
-uv run python scripts/linux_chat.py --bind 127.0.0.1 --port 0 --seconds 60 --approve-test
-```
+If discovery fails, check key enrollment and peer visibility. For timeouts, check TCP 8766 for coordination and 8765 for chat. Retry all jobs together so both peers share the attempt ID.
 
-For runner failures, check key enrollment and peer visibility first, then TCP 8766 for coordination and TCP 8765 for chat. Retry all jobs together so both peers use the same attempt ID.
+</details>
 
 ## License
 
