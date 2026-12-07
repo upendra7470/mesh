@@ -4,15 +4,18 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from mesh.accounts import Accounts
 from mesh.identity import save_identity
 
 
-def cli(home: Path, *args: str) -> subprocess.CompletedProcess[str]:
+def cli(
+    home: Path, *args: str, user_input: str = ""
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, "-m", "mesh", *args],
         env={**os.environ, "MESH_HOME": str(home)},
         capture_output=True,
-        input="",
+        input=user_input,
         check=False,
         text=True,
         timeout=5,
@@ -74,3 +77,15 @@ def test_online_requires_a_tailscale_address(tmp_path: Path) -> None:
 def test_online_accepts_tailscale_address_before_sign_in(tmp_path: Path) -> None:
     result = cli(tmp_path, "online", "100.64.10.20")
     assert "Username:" in result.stdout
+
+
+def test_register_and_authenticate_with_one_character_password(tmp_path: Path) -> None:
+    result = cli(tmp_path, "register", user_input="alice\nx\nx\n")
+    assert result.returncode == 0, result.stderr
+    assert Accounts(tmp_path).authenticate("alice", "x") == "alice"
+
+
+def test_register_rejects_empty_password(tmp_path: Path) -> None:
+    result = cli(tmp_path, "register", user_input="alice\n\n\n")
+    assert result.returncode == 1
+    assert "between 1 and 128 characters" in result.stderr

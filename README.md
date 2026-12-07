@@ -29,7 +29,7 @@ Run the wheel command from the download folder and use the actual filename. A wh
 
 **On both computers**
 
-1. Run `mesh register` once and choose a password of at least eight characters.
+1. Run `mesh register` once and choose a password of 1–128 characters.
 2. Run `mesh start`, sign in, and pick the other username. Press Enter to refresh the list.
 3. Compare the eight-digit codes through a trusted channel. If they match, both type `y` and chat.
 

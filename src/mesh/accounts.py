@@ -45,8 +45,8 @@ class Accounts:
             raise AccountError(
                 "Use 1–32 letters, numbers, underscores, or hyphens for the username."
             )
-        if not 8 <= len(password) <= 128:
-            raise AccountError("Use a password between 8 and 128 characters.")
+        if not 1 <= len(password) <= 128:
+            raise AccountError("Use a password between 1 and 128 characters.")
         # A separate random salt gives identical passwords different stored digests.
         salt = secrets.token_bytes(16)
         try:
