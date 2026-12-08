@@ -161,6 +161,7 @@ async def chat(
     expected: str,
     *,
     tui: bool = False,
+    verify_code: bool = False,
 ) -> None:
     # Both clients choose the same complementary TLS roles without a host command.
     server = name < peer
@@ -174,6 +175,21 @@ async def chat(
                 raise ChatError("Unexpected relay protocol.")
             stream = EncryptedStream(websocket, context, server=server)
             await stream.handshake(expected)
+            if verify_code:
+                print(f"Verification code: {stream.verification_code()}", flush=True)
+                print(
+                    "If both screens show the same code, type y and press Enter.",
+                    flush=True,
+                )
+                if (await terminal_line()).strip().lower() != "y":
+                    raise ChatError("Verification declined.")
+                await stream.send("mesh-code-approved-v1")
+                if (
+                    await asyncio.wait_for(stream.receive(), 90)
+                    != "mesh-code-approved-v1"
+                ):
+                    raise ChatError("The other person did not approve verification.")
+                pin(directory, peer, expected, expected)
             if tui:
                 from mesh.cloud.tui import ChatBox
 

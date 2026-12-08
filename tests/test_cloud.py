@@ -107,6 +107,8 @@ def test_cloud_requires_approval_and_relays_mutual_tls(
                     sender.handshake(fingerprint(bob_cert)),
                     receiver.handshake(fingerprint(alice_cert)),
                 )
+                assert sender.verification_code() == receiver.verification_code()
+                assert len(sender.verification_code()) == 8
                 first = "Hello\nతెలుగు 🎉"
                 second = "é" * 2048
                 await asyncio.gather(sender.send(first), receiver.send(second))
@@ -247,7 +249,7 @@ def test_start_uses_cloud_when_configured(
     assert calls == ["start", "offline"]
 
 
-def test_cloud_lobby_accepts_and_remembers_verified_contact(
+def test_cloud_lobby_accepts_contact_and_uses_code_verification(
     cloud_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from mesh.cloud import cli
@@ -258,16 +260,32 @@ def test_cloud_lobby_accepts_and_remembers_verified_contact(
     bob.call("contacts/alice", {"action": "request"})
 
     monkeypatch.setattr(cli, "identity", lambda *_: alice_home)
-    answers = iter(["1", fingerprint(bob_cert), "1", "/quit"])
-    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    answers = iter(["1", "1", "/quit"])
+
+    async def read_selection() -> str:
+        return next(answers)
+
+    monkeypatch.setattr(cli, "terminal_line", read_selection)
     chats: list[tuple[str, str]] = []
 
     async def record_chat(
-        api: API, name: str, peer: str, directory: Path, certificate: str, expected: str
+        api: API,
+        name: str,
+        peer: str,
+        directory: Path,
+        certificate: str,
+        expected: str,
+        *,
+        verify_code: bool,
     ) -> None:
+        assert verify_code
         chats.append((peer, expected))
 
     monkeypatch.setattr(cli, "chat", record_chat)
-    cli.cloud_lobby(alice, "alice")
+    asyncio.run(cli.cloud_lobby(alice, "alice"))
     assert chats == [("bob", fingerprint(bob_cert))] * 2
-    assert bob.call("contacts")[0]["status"] == "accepted"
+    assert bob.call("contacts") == [
+        {"name": "alice", "status": "accepted", "presence": "online"}
+    ]
+    alice.logout()
+    assert bob.call("contacts")[0]["presence"] == "offline"

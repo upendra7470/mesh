@@ -76,6 +76,14 @@ class EncryptedStream:
                 "The peer certificate does not match your saved fingerprint."
             )
 
+    def verification_code(self) -> str:
+        """Bind the displayed code to this particular TLS session."""
+        binding = self.tls.get_channel_binding("tls-unique")
+        if not binding:
+            raise ChatError("Could not create a verification code.")
+        digest = sha256(b"mesh-cloud verification v1" + binding).digest()
+        return f"{int.from_bytes(digest[:8], 'big') % 100_000_000:08d}"
+
     async def send(self, text: str) -> None:
         data = text.encode()
         if not 0 < len(data) <= MAX_TEXT:

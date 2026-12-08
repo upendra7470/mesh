@@ -80,6 +80,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
 
     links: dict[tuple[str, str], Link] = {}
     attempts: dict[str, int] = {}
+    presence: dict[str, tuple[str, float]] = {}
     window = -1
     hashing = asyncio.Semaphore(4)
 
@@ -180,7 +181,14 @@ def create_app(database_url: str | None = None) -> FastAPI:
                 )
         except StoreError as error:
             raise HTTPException(401, str(error)) from error
+        mark_online(user, token)
         return {"token": token, "expires_in": SESSION_SECONDS}
+
+    def mark_online(user: str, token: str) -> None:
+        now = time.monotonic()
+        for expired in [key for key, (_, until) in presence.items() if until <= now]:
+            del presence[expired]
+        presence[token] = (user, now + 25)
 
     @app.post("/v1/logout")
     async def logout(
@@ -188,19 +196,23 @@ def create_app(database_url: str | None = None) -> FastAPI:
     ) -> dict[str, str]:
         _, token = await authenticate(authorization)
         await run_in_threadpool(app.state.store.logout, token)
+        presence.pop(token, None)
         return {"status": "logged_out"}
 
     @app.get("/v1/contacts")
     async def contacts(
         authorization: str | None = Header(default=None),
     ) -> list[dict[str, str]]:
-        user, _ = await authenticate(authorization)
+        user, token = await authenticate(authorization)
         records = await run_in_threadpool(app.state.store.list_contacts, user)
-        online = {sender for sender, _ in links}
+        mark_online(user, token)
+        online = {name for name, _ in presence.values()} | {
+            sender for sender, _ in links
+        }
         return [
             {
                 **record,
-                "presence": "connected" if record["name"] in online else "offline",
+                "presence": "online" if record["name"] in online else "offline",
             }
             if record["status"] == "accepted"
             else record

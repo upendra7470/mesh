@@ -84,9 +84,9 @@ mesh cloud register
 
 1. Both run `mesh start` and sign in with their cloud accounts.
 2. Type your friend's username to send a request. Your friend selects your name
-   to accept. Press Enter to refresh while waiting.
-3. Both select each other. On first connection, share and enter the fingerprints
-   Mesh shows through a trusted channel. Mesh remembers verified contacts.
+   to accept. The contact list shows when accepted contacts are online.
+3. Both select each other. Mesh displays a fresh eight-digit code on both screens.
+   Compare the codes and both type `y` if they match.
 4. Type your messages and use `/quit` to return to the contact list.
 
 Use `mesh start --offline` to use your local account and nearby discovery when

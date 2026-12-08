@@ -5,7 +5,7 @@ import os
 from argparse import Namespace
 from contextlib import contextmanager, suppress
 
-from mesh.chat import ChatError
+from mesh.chat import ChatError, terminal_line
 from mesh.cli import read_password
 from mesh.cloud.client import (
     API,
@@ -70,7 +70,7 @@ def run_cloud(args: Namespace) -> None:
 
     with signed_in(api, name, password):
         if args.action == "start":
-            cloud_lobby(api, name)
+            asyncio.run(cloud_lobby(api, name))
             return
         if args.action == "contacts":
             for record in api.call("contacts"):
@@ -97,31 +97,56 @@ def run_cloud(args: Namespace) -> None:
             )
 
 
-def cloud_lobby(api: API, name: str) -> None:
+async def cloud_lobby(api: API, name: str) -> None:
     directory = identity(api.origin, name)
-    local_fingerprint = fingerprint(
-        (directory / "cert.pem").read_text(encoding="ascii")
-    )
     print(f"Signed in to Mesh Cloud as {name}.")
+    previous = None
     while True:
-        records = sorted(api.call("contacts"), key=lambda record: record["name"])
-        print("\nContacts")
-        for index, record in enumerate(records, 1):
-            status = record.get("presence", record["status"])
-            print(f"  {index}. {visible(record['name'])} ({visible(status)})")
-
-        selection = input(
-            "Choose a number, type a username, press Enter to refresh, or /quit: "
-        ).strip()
-        if selection == "/quit":
+        records = sorted(
+            await asyncio.to_thread(api.call, "contacts"),
+            key=lambda record: record["name"],
+        )
+        if records != previous:
+            print("\nContacts")
+            for index, record in enumerate(records, 1):
+                status = record.get("presence", record["status"])
+                print(f"  {index}. {visible(record['name'])} ({visible(status)})")
+            previous = records
+        print("Choose a contact number or type a username. /quit to exit.", flush=True)
+        key = asyncio.create_task(terminal_line())
+        try:
+            current = records
+            while not (await asyncio.wait({key}, timeout=5))[0]:
+                updated = sorted(
+                    await asyncio.to_thread(api.call, "contacts"),
+                    key=lambda record: record["name"],
+                )
+                if updated != current:
+                    print(
+                        "\nContact list updated. Press Enter to refresh, or type a username.",
+                        flush=True,
+                    )
+                    for contact in updated:
+                        status = contact.get("presence", contact["status"])
+                        print(
+                            f"  {visible(contact['name'])} ({visible(status)})",
+                            flush=True,
+                        )
+                    current = updated
+            records_by_name = {item["name"]: item for item in current}
+            line = await key
+        finally:
+            key.cancel()
+        selection = line.strip()
+        if not line or selection == "/quit":
             return
         if not selection:
+            previous = None
             continue
 
         try:
             if selection.isascii() and selection.isdecimal() and len(selection) <= 6:
                 index = int(selection)
-                # All-numeric usernames can still be entered with an @ prefix.
                 if not 1 <= index <= len(records):
                     raise ChatError(
                         "Choose a contact number or type @ followed by a username."
@@ -129,12 +154,10 @@ def cloud_lobby(api: API, name: str) -> None:
                 peer = records[index - 1]["name"]
             else:
                 peer = normalize(selection.removeprefix("@"))
-            record = next((item for item in records if item["name"] == peer), None)
+            record = records_by_name.get(peer)
             if record is None:
                 api.call(f"contacts/{peer}", {"action": "request"})
-                print(
-                    f"Sent a request to {peer}. Ask them to select your name in Mesh."
-                )
+                print(f"Sent a request to {peer}.")
                 continue
             if record["status"] == "outgoing":
                 print(f"Waiting for {peer} to accept your request.")
@@ -145,18 +168,12 @@ def cloud_lobby(api: API, name: str) -> None:
             certificate = api.call(f"contacts/{peer}/certificate")["certificate"]
             actual = fingerprint(certificate)
             try:
-                expected = pin(directory, peer, actual)
+                pin(directory, peer, actual)
             except UnverifiedContact:
-                print(f"Share your fingerprint with {peer} through a trusted channel:")
-                print(local_fingerprint)
-                supplied = input(
-                    f"Enter the fingerprint from {peer}, or Enter to go back: "
-                ).strip()
-                if not supplied:
-                    continue
-                expected = pin(directory, peer, actual, supplied)
-
-            asyncio.run(chat(api, name, peer, directory, certificate, expected))
+                pass
+            await chat(
+                api, name, peer, directory, certificate, actual, verify_code=True
+            )
         except (ChatError, TimeoutError) as error:
             print(
                 f"Mesh Cloud: {str(error) or 'Timed out waiting for the other person.'}"

@@ -31,17 +31,14 @@ uv run mesh cloud config http://127.0.0.1:8765
 uv run mesh cloud register
 ```
 
-1. Alice runs `uv run mesh cloud request bob`. Bob runs
-   `uv run mesh cloud accept alice`. Both commands ask for cloud credentials.
-2. Both run `uv run mesh cloud fingerprint` and exchange their fingerprints
-   through a trusted channel. Alice runs `uv run mesh cloud verify bob BOBS_FINGERPRINT`.
-   Bob runs `uv run mesh cloud verify alice ALICES_FINGERPRINT`.
-3. Alice runs `uv run mesh cloud chat bob` and Bob runs
-   `uv run mesh cloud chat alice`. Add `--tui` for a keyboard-first Textual
-   chatbox. Type `/quit` to leave either view.
+1. Both run `uv run mesh start` and sign in.
+2. Alice types Bob's username. Bob selects Alice's incoming request.
+3. Both select each other. Compare the eight-digit code and type `y` if it
+   matches. Verify the code with the person you intended to reach, for example
+   by reading it aloud on a call. The code changes for each connection.
+4. Chat and type `/quit` to return to the contact list.
 
-Use `mesh cloud contacts` to see incoming requests and accepted contacts.
-The connected indicator means a contact currently has a relay socket open.
+Accepted contacts show when a contact is signed in and active in Mesh.
 To cancel a request or remove a contact, use `mesh cloud remove USER`.
 Use `mesh cloud block USER` and `mesh cloud unblock USER` to control access.
 
@@ -103,20 +100,21 @@ assigned port. Check the platform's WebSocket support and idle limits.
 - The server manages names, approvals, and routing. It knows who is talking
   and when, and sees traffic sizes, but honest clients exchange standard
   TLS 1.3 records inside the relay. Both endpoints verify the exact peer
-  certificate against a locally saved, independently confirmed fingerprint.
-  A relay cannot supply its own certificate and have it accepted silently.
+  certificate. The guided lobby asks users to compare a code derived from the
+  TLS connection before saving the peer certificate fingerprint. Previously
+  saved fingerprints still protect against unexpected identity changes.
 - Local private keys are files under the user's Mesh directory. This preview
   relies on local filesystem access controls. It has no OS keychain integration,
   multi-device identity transfer, or key rotation. Certificates expire after
   one year. Store backups safely. A compromised endpoint or a peer who accepts
-  an unverified fingerprint is outside the relay threat model.
+  a code without comparing it with the intended peer is outside the threat model.
 - Messages are ordered within one TLS session. The inner stream uses a 4-byte
   big-endian length and 1–4,096 UTF-8 bytes per message. The relay is live-only
   and holds bounded buffers in memory. It does not persist or read chat text.
 
 ## Limits and verification
 
-This branch is a first working cloud slice. It provides plain-text and Textual chat views through explicit cloud commands. Offline LAN and cloud chat use separate
+The Cloud preview provides a guided contact lobby through `mesh start` and an optional Textual chat view through the explicit Cloud commands. Offline LAN and cloud chat use separate
 identities and commands. A TUI login and contact manager, automatic LAN/cloud switching, offline
 queues, delivery/read receipts, automatic reconnection, encrypted history,
 refresh-token rotation, key management, and account recovery/deletion are
