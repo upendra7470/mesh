@@ -1,0 +1,124 @@
+"""Carry standard, mutually authenticated TLS 1.3 inside a byte relay."""
+
+import asyncio
+import hmac
+import ssl
+import struct
+from hashlib import sha256
+from pathlib import Path
+
+from websockets.asyncio.client import ClientConnection, connect
+
+from mesh.chat import ChatError
+
+FRAME = struct.Struct("!I")
+MAX_TEXT = 4096
+
+
+def fingerprint(pem: str) -> str:
+    return sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
+
+
+def peer_context(directory: Path, peer_pem: str, *, server: bool) -> ssl.SSLContext:
+    context = ssl.SSLContext(
+        ssl.PROTOCOL_TLS_SERVER if server else ssl.PROTOCOL_TLS_CLIENT
+    )
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
+    context.check_hostname = (
+        False  # Peer identity is checked against the pinned certificate.
+    )
+    context.verify_mode = ssl.CERT_REQUIRED
+    context.load_verify_locations(cadata=peer_pem)
+    context.load_cert_chain(directory / "cert.pem", directory / "key.pem")
+    if server:
+        context.num_tickets = 0
+    return context
+
+
+class EncryptedStream:
+    """Only TLS records cross the outer WebSocket connection."""
+
+    def __init__(
+        self, websocket: ClientConnection, context: ssl.SSLContext, *, server: bool
+    ) -> None:
+        self.websocket = websocket
+        self.incoming = ssl.MemoryBIO()
+        self.outgoing = ssl.MemoryBIO()
+        self.tls = context.wrap_bio(self.incoming, self.outgoing, server_side=server)
+        self.buffer = bytearray()
+        self.writing = asyncio.Lock()
+
+    async def flush(self) -> None:
+        while self.outgoing.pending:
+            await self.websocket.send(self.outgoing.read(16_384))
+
+    async def feed(self) -> None:
+        data = await self.websocket.recv()
+        if not isinstance(data, bytes) or not data:
+            raise ChatError("Invalid relay frame.")
+        self.incoming.write(data)
+
+    async def handshake(self, expected_pin: str) -> None:
+        async with asyncio.timeout(20):
+            while True:
+                try:
+                    self.tls.do_handshake()
+                    break
+                except ssl.SSLWantReadError:
+                    await self.flush()
+                    await self.feed()
+            await self.flush()
+        certificate = self.tls.getpeercert(binary_form=True)
+        if not certificate or not hmac.compare_digest(
+            sha256(certificate).hexdigest(), expected_pin
+        ):
+            raise ChatError(
+                "The peer certificate does not match your saved fingerprint."
+            )
+
+    async def send(self, text: str) -> None:
+        data = text.encode()
+        if not 0 < len(data) <= MAX_TEXT:
+            raise ChatError("Messages must contain 1–4,096 UTF-8 bytes.")
+        async with self.writing, asyncio.timeout(10):
+            self.tls.write(FRAME.pack(len(data)) + data)
+            await self.flush()
+
+    async def receive(self) -> str:
+        size = FRAME.unpack(await self.read_exactly(FRAME.size))[0]
+        if not 0 < size <= MAX_TEXT:
+            raise ChatError("Invalid encrypted message length.")
+        return (await self.read_exactly(size)).decode()
+
+    async def read_exactly(self, size: int) -> bytes:
+        while len(self.buffer) < size:
+            try:
+                data = self.tls.read(size - len(self.buffer))
+            except ssl.SSLWantReadError:
+                await self.feed()
+            else:
+                if not data:
+                    raise ChatError("The encrypted session closed.")
+                self.buffer.extend(data)
+        result = bytes(self.buffer[:size])
+        del self.buffer[:size]
+        return result
+
+
+class RelayConnection(connect):
+    """Keep authorization headers scoped to the configured relay."""
+
+    def process_redirect(self, exc: Exception) -> Exception:
+        return exc
+
+
+def open_relay(url: str, token: str) -> RelayConnection:
+    return RelayConnection(
+        url,
+        additional_headers={"Authorization": f"Bearer {token}"},
+        proxy=None,
+        max_size=16_384,
+        max_queue=4,
+        open_timeout=10,
+        close_timeout=3,
+    )

@@ -58,6 +58,13 @@ If you received a wheel instead, run `uv tool install --reinstall ./mesh_lan-0.9
 
 If the shell cannot find `mesh`, run `uv tool update-shell` and open a new terminal.
 
+## Mesh Cloud preview
+
+Native internet chat is available through an explicitly configured Mesh Cloud
+relay. Install the optional client and follow the [cloud quick start and
+self-hosting guide](docs/cloud.md). Local accounts are separate from cloud
+accounts.
+
 ## How a connection works
 
 ```mermaid

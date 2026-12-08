@@ -82,6 +82,33 @@ def build_parser() -> argparse.ArgumentParser:
         "--port", type=int, default=0, help="Listen port (default: automatic)."
     )
     commands.add_parser("join", help="Join a chat with an invite.")
+    cloud = commands.add_parser(
+        "cloud", help="Chat over a configured Mesh Cloud relay."
+    )
+    cloud.add_argument(
+        "--server", help="HTTPS server origin (overrides MESH_CLOUD_URL)."
+    )
+    commands_cloud = cloud.add_subparsers(dest="action", required=True)
+    commands_cloud.add_parser("register", help="Create a separate cloud account.")
+    commands_cloud.add_parser(
+        "contacts", help="List your contacts and incoming requests."
+    )
+    commands_cloud.add_parser("fingerprint", help="Show your identity fingerprint.")
+    setup = commands_cloud.add_parser("config", help="Save a Mesh Cloud server origin.")
+    setup.add_argument("origin")
+    for action in ("request", "accept", "remove", "block", "unblock", "chat", "verify"):
+        subcommand = commands_cloud.add_parser(action)
+        subcommand.add_argument("peer")
+        if action == "chat":
+            subcommand.add_argument(
+                "--tui",
+                action="store_true",
+                help="Open the interactive terminal chatbox.",
+            )
+        if action == "verify":
+            subcommand.add_argument(
+                "fingerprint", help="Full SHA-256 fingerprint from your peer."
+            )
     for command, help_text in (
         ("offline", "Chat directly without internet or discovery."),
         ("online", "Chat across different networks through Tailscale."),
@@ -109,6 +136,14 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         match args.command:
+            case "cloud":
+                try:
+                    from mesh.cloud.cli import run_cloud
+                except ModuleNotFoundError as error:
+                    raise ChatError(
+                        "Install Mesh with the [cloud] extra to use cloud chat."
+                    ) from error
+                run_cloud(args)
             case "register":
                 register_account()
             case "start":

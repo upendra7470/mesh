@@ -1,0 +1,337 @@
+"""Single-worker Mesh Cloud API and bounded, ciphertext-only WebSocket relay."""
+
+import asyncio
+import os
+import re
+import time
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from typing import Literal
+
+import uvicorn
+from cryptography import x509
+from fastapi import (
+    FastAPI,
+    Header,
+    HTTPException,
+    Request,
+    WebSocket,
+    WebSocketDisconnect,
+)
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
+from starlette.concurrency import run_in_threadpool
+
+from mesh.cloud.store import SESSION_SECONDS, Store, StoreError
+
+LIMIT = 16_384
+MAX_CONNECTIONS = 128
+USERNAME = re.compile(r"[a-z0-9_-]{1,32}", re.ASCII)
+BEARER = re.compile(r"Bearer ([A-Za-z0-9_-]{43})", re.ASCII)
+
+
+class Login(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    username: str = Field(max_length=32)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class Registration(Login):
+    password: str = Field(min_length=12, max_length=128)
+    certificate: str = Field(max_length=4096)
+
+
+class ContactAction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["request", "accept", "remove", "block", "unblock"]
+
+
+@dataclass
+class Link:
+    ready: asyncio.Event = field(default_factory=asyncio.Event)
+    queue: asyncio.Queue[bytes | None] = field(default_factory=lambda: asyncio.Queue(8))
+
+
+def name_of(raw: str) -> str:
+    name = raw.lower()
+    if not USERNAME.fullmatch(name):
+        raise HTTPException(422, "Invalid username")
+    return name
+
+
+def token_of(header: str | None) -> str:
+    match = BEARER.fullmatch(header or "")
+    if not match:
+        raise HTTPException(401, "Authentication required")
+    return match[1]
+
+
+def create_app(database_url: str | None = None) -> FastAPI:
+    links: dict[tuple[str, str], Link] = {}
+    attempts: dict[str, int] = {}
+    window = -1
+    hashing = asyncio.Semaphore(4)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        url = database_url or os.getenv(
+            "MESH_CLOUD_DATABASE", "sqlite:///mesh-cloud.sqlite3"
+        )
+        app.state.store = await run_in_threadpool(Store, url)
+        try:
+            yield
+        finally:
+            await run_in_threadpool(app.state.store.engine.dispose)
+
+    app = FastAPI(lifespan=lifespan)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(
+        _request: Request, _error: RequestValidationError
+    ) -> JSONResponse:
+        # Pydantic's default error response can include the original credential input.
+        return JSONResponse({"detail": "Invalid request fields"}, status_code=422)
+
+    @app.middleware("http")
+    async def limit_body(request: Request, call_next):
+        if request.method == "POST":
+            length = request.headers.get("content-length", "")
+            if not re.fullmatch(r"[0-9]{1,5}", length) or int(length) > 8192:
+                return JSONResponse(
+                    {"detail": "A bounded request body is required"}, status_code=413
+                )
+        return await call_next(request)
+
+    def throttle(request: Request) -> None:
+        nonlocal window
+        minute = int(time.monotonic() // 60)
+        if window != minute:
+            window = minute
+            attempts.clear()
+        ip = request.client.host if request.client else "unknown"
+        if (len(attempts) >= 1024 and ip not in attempts) or attempts.get(ip, 0) >= 24:
+            raise HTTPException(429, "Try again in a minute")
+        attempts[ip] = attempts.get(ip, 0) + 1
+
+    async def authenticate(header: str | None) -> tuple[str, str]:
+        token = token_of(header)
+        user = await run_in_threadpool(app.state.store.authenticate, token)
+        if user is None:
+            raise HTTPException(401, "Session expired or revoked")
+        return user, token
+
+    @app.get("/health")
+    async def health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.get("/ready")
+    async def readiness() -> dict[str, str]:
+        from sqlalchemy import text
+
+        def check() -> None:
+            with app.state.store.engine.connect() as db:
+                db.execute(text("SELECT 1"))
+
+        await run_in_threadpool(check)
+        return {"status": "ready"}
+
+    @app.post("/v1/register", status_code=201)
+    async def register(data: Registration, request: Request) -> dict[str, str]:
+        throttle(request)
+        user = name_of(data.username)
+        try:
+            x509.load_pem_x509_certificate(data.certificate.encode())
+        except ValueError as error:
+            raise HTTPException(422, "Invalid certificate") from error
+        try:
+            async with hashing:
+                await run_in_threadpool(
+                    app.state.store.register, user, data.password, data.certificate
+                )
+        except StoreError as error:
+            raise HTTPException(409, str(error)) from error
+        return {"username": user}
+
+    @app.post("/v1/login")
+    async def login(data: Login, request: Request) -> dict[str, str | int]:
+        throttle(request)
+        user = name_of(data.username)
+        try:
+            async with hashing:
+                token = await run_in_threadpool(
+                    app.state.store.login, user, data.password
+                )
+        except StoreError as error:
+            raise HTTPException(401, str(error)) from error
+        return {"token": token, "expires_in": SESSION_SECONDS}
+
+    @app.post("/v1/logout")
+    async def logout(
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, str]:
+        _, token = await authenticate(authorization)
+        await run_in_threadpool(app.state.store.logout, token)
+        return {"status": "logged_out"}
+
+    @app.get("/v1/contacts")
+    async def contacts(
+        authorization: str | None = Header(default=None),
+    ) -> list[dict[str, str]]:
+        user, _ = await authenticate(authorization)
+        records = await run_in_threadpool(app.state.store.list_contacts, user)
+        online = {sender for sender, _ in links}
+        return [
+            {
+                **record,
+                "presence": "connected" if record["name"] in online else "offline",
+            }
+            if record["status"] == "accepted"
+            else record
+            for record in records
+        ]
+
+    @app.post("/v1/contacts/{peer}")
+    async def action(
+        peer: str, data: ContactAction, authorization: str | None = Header(default=None)
+    ) -> dict[str, str]:
+        user, _ = await authenticate(authorization)
+        try:
+            await run_in_threadpool(
+                app.state.store.change_contact, user, name_of(peer), data.action
+            )
+        except StoreError as error:
+            raise HTTPException(409, str(error)) from error
+        return {"status": "ok"}
+
+    @app.get("/v1/contacts/{peer}/certificate")
+    async def certificate(
+        peer: str, authorization: str | None = Header(default=None)
+    ) -> dict[str, str]:
+        user, _ = await authenticate(authorization)
+        peer = name_of(peer)
+        if not await run_in_threadpool(app.state.store.allowed, user, peer):
+            raise HTTPException(403, "Contact unavailable")
+        return {
+            "certificate": await run_in_threadpool(app.state.store.certificate, peer)
+        }
+
+    @app.websocket("/v1/relay/{peer}")
+    async def relay(socket: WebSocket, peer: str) -> None:
+        try:
+            user, token = await authenticate(socket.headers.get("authorization"))
+            peer = name_of(peer)
+        except HTTPException:
+            await socket.close(code=1008)
+            return
+        key = (user, peer)
+        reverse = (peer, user)
+
+        async def permitted() -> bool:
+            return await run_in_threadpool(
+                app.state.store.authenticate, token
+            ) == user and await run_in_threadpool(app.state.store.allowed, user, peer)
+
+        if (
+            socket.headers.get("origin")
+            or not await permitted()
+            or len(links) >= MAX_CONNECTIONS
+            or any(sender == user for sender, _ in links)
+        ):
+            await socket.close(code=1008)
+            return
+
+        link = Link()
+        links[key] = link
+        try:
+            await socket.accept()
+            other = links.get(reverse)
+            if other is not None:
+                link.ready.set()
+                other.ready.set()
+
+            # A client may disconnect before the second peer arrives.
+            join = asyncio.create_task(link.ready.wait())
+            early = asyncio.create_task(socket.receive())
+            try:
+                done, _ = await asyncio.wait(
+                    (join, early), timeout=90, return_when=asyncio.FIRST_COMPLETED
+                )
+                if join not in done or early in done:
+                    return
+            finally:
+                for task in (join, early):
+                    task.cancel()
+                await asyncio.gather(join, early, return_exceptions=True)
+
+            other = links.get(reverse)
+            if other is None:
+                return
+            await socket.send_text("mesh-relay-v1")
+
+            async def inbound() -> None:
+                while True:
+                    frame = await socket.receive()
+                    if frame["type"] == "websocket.disconnect":
+                        return
+                    data = frame.get("bytes")
+                    if not data or len(data) > LIMIT or not await permitted():
+                        return
+                    if links.get(reverse) is not other:
+                        return
+                    await asyncio.wait_for(other.queue.put(data), 5)
+
+            async def outbound() -> None:
+                while True:
+                    try:
+                        data = await asyncio.wait_for(link.queue.get(), 10)
+                    except TimeoutError:
+                        if not await permitted():
+                            return
+                        continue
+                    if data is None or not await permitted():
+                        return
+                    await asyncio.wait_for(socket.send_bytes(data), 5)
+
+            tasks = (asyncio.create_task(inbound()), asyncio.create_task(outbound()))
+            try:
+                done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    task.result()
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+        except (WebSocketDisconnect, TimeoutError, OSError):
+            pass
+        finally:
+            links.pop(key, None)
+            remaining = links.get(reverse)
+            if remaining is not None:
+                if remaining.queue.full():
+                    remaining.queue.get_nowait()
+                remaining.queue.put_nowait(None)
+            try:
+                await socket.close()
+            except (RuntimeError, OSError):
+                pass  # The ASGI connection may already be closed.
+
+    return app
+
+
+def main() -> None:
+    uvicorn.run(
+        "mesh.cloud.server:create_app",
+        factory=True,
+        host=os.getenv("MESH_CLOUD_BIND", "127.0.0.1"),
+        port=int(os.getenv("MESH_CLOUD_PORT", "8765")),
+        workers=1,
+        access_log=False,
+        forwarded_allow_ips=os.getenv("MESH_CLOUD_TRUSTED_PROXIES", "127.0.0.1"),
+        ws="websockets-sansio",
+        ws_max_size=LIMIT,
+        ws_max_queue=4,
+        limit_concurrency=160,
+    )

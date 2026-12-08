@@ -12,11 +12,16 @@ dependencies = ["cryptography>=44,<50", "ifaddr>=0.2,<1", "zeroconf>=0.147,<1"]
 license = "MIT"
 license-files = ["LICENSE"]
 
+[project.optional-dependencies]
+cloud = ["websockets>=15,<17", "textual>=3,<10"]
+server = ["fastapi>=0.115,<1", "uvicorn>=0.34,<1", "websockets>=15,<17", "sqlalchemy>=2,<3", "psycopg[binary]>=3.2,<4", "argon2-cffi>=23,<26"]
+
 [project.scripts]
 mesh = "mesh.cli:main"
+mesh-cloud = "mesh.cloud.server:main"
 
 [dependency-groups]
-dev = ["pyright>=1.1.400,<2", "pytest>=8,<10", "ruff>=0.11,<1"]
+dev = ["pyright>=1.1.400,<2", "pytest>=8,<10", "ruff>=0.11,<1", "mesh-lan[cloud,server]"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/mesh"]

@@ -31,7 +31,7 @@ class ChatError(Exception):
     """An invitation or connection could not be used."""
 
 
-def host_context(directory: Path) -> tuple[ssl.SSLContext, str]:
+def host_context(directory: Path, *, valid_days: int = 1) -> tuple[ssl.SSLContext, str]:
     """Create a temporary certificate and return its fingerprint for pinning."""
     key = ec.generate_private_key(ec.SECP256R1())
     identity = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Mesh chat")])
@@ -43,7 +43,7 @@ def host_context(directory: Path) -> tuple[ssl.SSLContext, str]:
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - timedelta(minutes=1))
-        .not_valid_after(now + timedelta(days=1))
+        .not_valid_after(now + timedelta(days=valid_days))
         .sign(key, hashes.SHA256())
     )
     cert_file = directory / "cert.pem"

@@ -1,0 +1,195 @@
+"""Real loopback HTTP and WebSocket tests for the optional cloud components."""
+
+import asyncio
+import socket
+import threading
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+import uvicorn
+from websockets.asyncio.client import ClientConnection
+from websockets.exceptions import InvalidStatus
+
+from mesh.chat import ChatError, host_context
+from mesh.cloud.client import API, pin, server_url
+from mesh.cloud.server import create_app
+from mesh.cloud.transport import EncryptedStream, fingerprint, open_relay, peer_context
+
+
+@pytest.fixture
+def cloud_url(tmp_path: Path) -> Iterator[str]:
+    app = create_app(f"sqlite:///{(tmp_path / 'cloud.sqlite3').as_posix()}")
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        server = uvicorn.Server(
+            uvicorn.Config(app, log_level="critical", ws="websockets-sansio")
+        )
+        worker = threading.Thread(
+            target=server.run, kwargs={"sockets": [listener]}, daemon=True
+        )
+        worker.start()
+        try:
+            yield f"http://127.0.0.1:{listener.getsockname()[1]}"
+        finally:
+            server.should_exit = True
+            worker.join(10)
+            assert not worker.is_alive()
+
+
+def create_account(origin: str, root: Path, name: str) -> tuple[API, str]:
+    root.mkdir()
+    host_context(root)
+    cert = (root / "cert.pem").read_text(encoding="ascii")
+    api = API(origin)
+    api.call(
+        "register",
+        {"username": name, "password": "test-only-password", "certificate": cert},
+    )
+    api.login(name, "test-only-password")
+    return api, cert
+
+
+def test_cloud_requires_approval_and_relays_mutual_tls(
+    cloud_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    relay_frames: list[bytes] = []
+    original_send = ClientConnection.send
+
+    async def capture(
+        self: ClientConnection, message, text: bool | None = None
+    ) -> None:
+        if isinstance(message, bytes):
+            relay_frames.append(message)
+        await original_send(self, message, text=text)
+
+    monkeypatch.setattr(ClientConnection, "send", capture)
+    alice_home = tmp_path / "alice"
+    bob_home = tmp_path / "bob"
+    alice, alice_cert = create_account(cloud_url, alice_home, "alice")
+    bob, bob_cert = create_account(cloud_url, bob_home, "bob")
+    relay = cloud_url.replace("http:", "ws:", 1) + "/v1/relay/"
+    alice.call("contacts/bob", {"action": "request"})
+    assert bob.call("contacts") == [{"name": "alice", "status": "incoming"}]
+
+    async def test_chat() -> None:
+        with pytest.raises(InvalidStatus):
+            async with open_relay(relay + "bob", alice.token):
+                pytest.fail("An unapproved contact opened the relay")
+        bob.call("contacts/alice", {"action": "accept"})
+        assert alice.call("contacts/bob/certificate")["certificate"] == bob_cert
+
+        async with asyncio.timeout(12):
+            async with (
+                open_relay(relay + "bob", alice.token) as left,
+                open_relay(relay + "alice", bob.token) as right,
+            ):
+                assert await left.recv() == "mesh-relay-v1"
+                assert await right.recv() == "mesh-relay-v1"
+                sender = EncryptedStream(
+                    left, peer_context(alice_home, bob_cert, server=True), server=True
+                )
+                receiver = EncryptedStream(
+                    right,
+                    peer_context(bob_home, alice_cert, server=False),
+                    server=False,
+                )
+                await asyncio.gather(
+                    sender.handshake(fingerprint(bob_cert)),
+                    receiver.handshake(fingerprint(alice_cert)),
+                )
+                first = "Hello\nతెలుగు 🎉"
+                second = "é" * 2048
+                await asyncio.gather(sender.send(first), receiver.send(second))
+                assert await sender.receive() == second
+                assert await receiver.receive() == first
+                assert relay_frames
+                assert all(
+                    first.encode() not in frame and second.encode() not in frame
+                    for frame in relay_frames
+                )
+
+        bob.call("contacts/alice", {"action": "block"})
+        with pytest.raises(InvalidStatus):
+            async with open_relay(relay + "bob", alice.token):
+                pytest.fail("A blocked contact opened the relay")
+        alice.logout()
+        with pytest.raises(ChatError, match="Invalid credentials"):
+            alice.login("alice", "wrong password")
+
+    asyncio.run(test_chat())
+
+
+def test_cloud_pin_never_accepts_changed_identity(tmp_path: Path) -> None:
+    original = "1" * 64
+    replacement = "2" * 64
+    with pytest.raises(ChatError, match="Verify this contact"):
+        pin(tmp_path, "bob", original)
+    with pytest.raises(ChatError, match="does not match"):
+        pin(tmp_path, "bob", original, replacement)
+    assert pin(tmp_path, "bob", original, original) == original
+    with pytest.raises(ChatError, match="identity changed"):
+        pin(tmp_path, "bob", replacement, replacement)
+
+
+@pytest.mark.parametrize(
+    "url", ["http://example.com", "https://u:p@example.com", "https://example.com/path"]
+)
+def test_cloud_disallows_insecure_or_credential_urls(url: str) -> None:
+    with pytest.raises(ChatError):
+        server_url(url)
+
+
+def test_cli_registers_separate_cloud_identity(
+    cloud_url: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import io
+    import sys
+
+    from mesh.cli import main
+
+    monkeypatch.setenv("MESH_HOME", str(tmp_path / "client"))
+    monkeypatch.setattr(
+        sys, "stdin", io.StringIO("upendra\ncloud-test-password\ncloud-test-password\n")
+    )
+    assert main(["cloud", "--server", cloud_url, "register"]) == 0
+    assert "Cloud account created" in capsys.readouterr().out
+    monkeypatch.setattr(sys, "stdin", io.StringIO("upendra\n"))
+    assert main(["cloud", "--server", cloud_url, "fingerprint"]) == 0
+    assert len(capsys.readouterr().out.strip()) > 64
+    monkeypatch.setattr(sys, "stdin", io.StringIO("upendra\ncloud-test-password\n"))
+    assert main(["cloud", "--server", cloud_url, "contacts"]) == 0
+    assert not (tmp_path / "client" / "accounts.sqlite3").exists()
+
+
+def test_textual_chat_sends_messages_and_accepts_quit() -> None:
+    from textual.widgets import Input
+
+    from mesh.cloud.tui import ChatBox
+
+    class Stream:
+        def __init__(self) -> None:
+            self.sent: list[str] = []
+            self.incoming: asyncio.Queue[str] = asyncio.Queue()
+
+        async def send(self, text: str) -> None:
+            self.sent.append(text)
+
+        async def receive(self) -> str:
+            return await self.incoming.get()
+
+    async def run() -> None:
+        stream = Stream()
+        app = ChatBox("chintu", stream)
+        async with app.run_test() as pilot:
+            app.query_one(Input).value = "hello 🌍"
+            await pilot.press("enter")
+            assert stream.sent == ["hello 🌍"]
+            app.query_one(Input).value = "/quit"
+            await pilot.press("enter")
+
+    asyncio.run(run())
