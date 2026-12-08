@@ -1,0 +1,60 @@
+name: Cloud container
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cloud-container.yml'
+      - 'src/mesh/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'compose.yml'
+permissions:
+  contents: read
+jobs:
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and start Mesh Cloud with PostgreSQL
+        shell: bash
+        run: |
+          umask 077
+          printf 'POSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 32)" > .env
+          docker compose up --build --wait --wait-timeout 90
+      - name: Verify readiness and the API with the database service
+        shell: bash
+        run: |
+          curl --fail --silent --show-error http://127.0.0.1:8765/ready
+          docker compose exec -T mesh /app/.venv/bin/python - <<'PY'
+          import json
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          from urllib.request import Request, urlopen
+          from mesh.chat import host_context
+
+          with TemporaryDirectory() as temp:
+              path = Path(temp)
+              host_context(path)
+              payload = {"username": "fixture", "password": "smoke-test-only", "certificate": (path / "cert.pem").read_text()}
+              for action, code in (("register", 201), ("login", 200)):
+                  request = Request(
+                      f"http://127.0.0.1:8765/v1/{action}",
+                      data=json.dumps(payload).encode(),
+                      headers={"Content-Type": "application/json"},
+                  )
+                  with urlopen(request, timeout=10) as reply:
+                      assert reply.status == code
+                  payload.pop("certificate", None)
+          PY
+      - name: Remove test containers and database volume
+        if: always()
+        shell: bash
+        run: |
+          if [[ -f .env ]]; then
+            trap 'rm -f .env' EXIT
+            docker compose down --volumes --remove-orphans
+          fi

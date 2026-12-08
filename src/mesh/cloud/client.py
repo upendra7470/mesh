@@ -1,0 +1,212 @@
+"""Explicit cloud enrollment and encrypted chat. LAN accounts stay local."""
+
+import asyncio
+import hmac
+import json
+import re
+import sqlite3
+from contextlib import closing
+from hashlib import sha256
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+from websockets.exceptions import ConnectionClosed, WebSocketException
+
+from mesh.chat import ChatError, host_context, terminal_line
+from mesh.cloud.transport import EncryptedStream, open_relay, peer_context
+from mesh.config import config_dir
+
+NAME = re.compile(r"[a-z0-9_-]{1,32}", re.ASCII)
+
+
+class NoRedirect(HTTPRedirectHandler):
+    """Never forward bearer credentials or passwords to a redirected URL."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def normalize(raw: str) -> str:
+    name = raw.strip().lower()
+    if not NAME.fullmatch(name):
+        raise ChatError(
+            "Use a username with 1–32 letters, numbers, underscores, or hyphens."
+        )
+    return name
+
+
+def server_url(raw: str) -> str:
+    parsed = urlsplit(raw)
+    if (
+        parsed.username is not None
+        or parsed.password is not None
+        or parsed.path not in {"", "/"}
+        or parsed.query
+        or parsed.fragment
+        or not parsed.hostname
+    ):
+        raise ChatError("Configure a server origin such as https://mesh.example.")
+    if parsed.scheme != "https" and (
+        parsed.scheme != "http"
+        or parsed.hostname not in {"localhost", "127.0.0.1", "::1"}
+    ):
+        raise ChatError(
+            "Use HTTPS. Plain HTTP is available only on loopback for development."
+        )
+    return raw.rstrip("/")
+
+
+def visible(text: str) -> str:
+    """Keep remote terminal control sequences inert."""
+    return "".join(char if char.isprintable() else " " for char in text)
+
+
+class API:
+    def __init__(self, origin: str) -> None:
+        self.origin = server_url(origin)
+        self.token = ""
+
+    def call(self, path: str, payload: dict[str, str] | None = None):
+        headers = {"Content-Type": "application/json"}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        request = Request(
+            self.origin + "/v1/" + path,
+            data=json.dumps(payload).encode() if payload is not None else None,
+            headers=headers,
+        )
+        try:
+            with build_opener(ProxyHandler({}), NoRedirect()).open(
+                request, timeout=10
+            ) as response:
+                result = response.read(131_073)
+                if len(result) > 131_072:
+                    raise ChatError("Cloud response is too large.")
+                return json.loads(result)
+        except HTTPError as error:
+            try:
+                detail = json.loads(error.read(4096)).get("detail")
+            except (ValueError, AttributeError):
+                detail = None
+            raise ChatError(
+                visible(detail)
+                if isinstance(detail, str)
+                else f"Cloud request failed ({error.code})."
+            ) from error
+        except (URLError, TimeoutError) as error:
+            raise ChatError(
+                "Could not reach the configured Mesh Cloud server."
+            ) from error
+
+    def login(self, name: str, password: str) -> None:
+        self.token = self.call("login", {"username": name, "password": password})[
+            "token"
+        ]
+
+    def logout(self) -> None:
+        self.call("logout", {})
+        self.token = ""
+
+
+def identity(origin: str, name: str, *, create: bool = False) -> Path:
+    root = config_dir() / "cloud" / sha256(origin.encode()).hexdigest() / name
+    if create:
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not (root / "cert.pem").exists():
+            host_context(root, valid_days=365)
+            (root / "key.pem").chmod(0o600)
+    if not (root / "cert.pem").is_file() or not (root / "key.pem").is_file():
+        raise ChatError(
+            "This device is missing the account identity. Use the original device."
+        )
+    return root
+
+
+def pin(directory: Path, peer: str, actual: str, expected: str | None = None) -> str:
+    with closing(sqlite3.connect(directory / "contacts.sqlite3")) as db, db:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS pins (peer TEXT PRIMARY KEY, fingerprint TEXT NOT NULL)"
+        )
+        row = db.execute(
+            "SELECT fingerprint FROM pins WHERE peer = ?", (peer,)
+        ).fetchone()
+        if row and not hmac.compare_digest(actual, row[0]):
+            raise ChatError("This contact's identity changed. Chat refused.")
+        if expected is not None:
+            expected = expected.lower().replace(":", "")
+            if not re.fullmatch(r"[a-f0-9]{64}", expected) or not hmac.compare_digest(
+                expected, actual
+            ):
+                raise ChatError(
+                    "The fingerprint does not match the one supplied by the peer."
+                )
+            db.execute("INSERT OR IGNORE INTO pins VALUES (?, ?)", (peer, actual))
+        elif row is None:
+            raise ChatError("Verify this contact first with mesh cloud verify.")
+    return actual
+
+
+async def chat(
+    api: API,
+    name: str,
+    peer: str,
+    directory: Path,
+    certificate: str,
+    expected: str,
+    *,
+    tui: bool = False,
+) -> None:
+    # Both clients choose the same complementary TLS roles without a host command.
+    server = name < peer
+    context = peer_context(directory, certificate, server=server)
+    scheme, rest = api.origin.split("://", 1)
+    url = ("wss" if scheme == "https" else "ws") + f"://{rest}/v1/relay/{peer}"
+    try:
+        async with open_relay(url, api.token) as websocket:
+            print(f"Waiting for {peer} to open this conversation…", flush=True)
+            if await asyncio.wait_for(websocket.recv(), 95) != "mesh-relay-v1":
+                raise ChatError("Unexpected relay protocol.")
+            stream = EncryptedStream(websocket, context, server=server)
+            await stream.handshake(expected)
+            if tui:
+                from mesh.cloud.tui import ChatBox
+
+                await ChatBox(peer, stream).run_async()
+                return
+            print(
+                f"Verified encrypted chat with {peer}. Type /quit to leave.", flush=True
+            )
+
+            async def sending() -> None:
+                while line := await terminal_line():
+                    message = line.rstrip("\r\n")
+                    if message == "/quit":
+                        return
+                    if message:
+                        if len(message.encode()) > 4096:
+                            print("Message exceeds 4,096 UTF-8 bytes.", flush=True)
+                            continue
+                        await stream.send(message)
+
+            async def receiving() -> None:
+                while True:
+                    message = await stream.receive()
+                    print(f"{peer}: {visible(message)}", flush=True)
+
+            tasks = (asyncio.create_task(sending()), asyncio.create_task(receiving()))
+            try:
+                done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    task.result()
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+    except ConnectionClosed:
+        print("Cloud chat disconnected.", flush=True)
+    except (WebSocketException, OSError, ValueError) as error:
+        raise ChatError(
+            "Cloud chat failed. Check connectivity, contact approval, and peer identity."
+        ) from error

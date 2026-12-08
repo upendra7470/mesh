@@ -1,0 +1,116 @@
+# Mesh Cloud preview
+
+Mesh Cloud adds an optional internet relay to Mesh. Two people can connect to
+the same deployment over the internet without installing Tailscale, discovering
+IP addresses, or forwarding ports on their own routers. A shared HTTPS server
+must be deployed first. Existing LAN and Tailscale commands remain available.
+
+```mermaid
+flowchart LR
+    A["Alice's Mesh CLI"] -->|"WSS carrying peer TLS records"| C["Mesh Cloud"]
+    B["Bob's Mesh CLI"] -->|"WSS carrying peer TLS records"| C
+    C --> D["PostgreSQL or local SQLite"]
+    C --- E["Accounts · approved contacts · temporary sessions"]
+```
+
+## Local development
+
+From the repository checkout, start the relay on loopback.
+
+```sh
+uv sync --locked --dev
+uv run mesh-cloud
+```
+
+It starts on port 8765 with SQLite. In separate terminals, run the same
+commands below for both users. For a real internet test, replace the loopback
+origin with the shared server's HTTPS origin.
+
+```sh
+uv run mesh cloud config http://127.0.0.1:8765
+uv run mesh cloud register
+```
+
+1. Alice runs `uv run mesh cloud request bob`. Bob runs
+   `uv run mesh cloud accept alice`. Both commands ask for cloud credentials.
+2. Both run `uv run mesh cloud fingerprint` and exchange their fingerprints
+   through a trusted channel. Alice runs `uv run mesh cloud verify bob BOBS_FINGERPRINT`.
+   Bob runs `uv run mesh cloud verify alice ALICES_FINGERPRINT`.
+3. Alice runs `uv run mesh cloud chat bob` and Bob runs
+   `uv run mesh cloud chat alice`. Add `--tui` for a keyboard-first Textual
+   chatbox. Type `/quit` to leave either view.
+
+Use `mesh cloud contacts` to see incoming requests and accepted contacts.
+The connected indicator means a contact currently has a relay socket open.
+To cancel a request or remove a contact, use `mesh cloud remove USER`.
+Use `mesh cloud block USER` and `mesh cloud unblock USER` to control access.
+
+Install the cloud client from the checked-out branch or commit with
+`uv tool install ".[cloud]"`. The server uses `uv tool install ".[server]"`.
+
+## Self-host with Docker Compose
+
+1. Copy `.env.example` to `.env` and set a random hexadecimal database
+   password. Keep this file private. For example, generate the value with
+   `openssl rand -hex 32`.
+2. Run `docker compose up --build -d`. Check
+   `curl --fail http://127.0.0.1:8765/ready`. PostgreSQL data lives in the
+   named Compose volume.
+3. Point a DNS name at the host and expose the relay with a TLS-terminating
+   proxy. The Compose port is bound to loopback. For a Caddy proxy running
+   on the same host, the following is the shape of the configuration:
+
+```caddyfile
+mesh.example.com {
+    request_body {
+        max_size 8KB
+    }
+    reverse_proxy 127.0.0.1:8765
+}
+```
+
+Replace the example domain. Keep access logging disabled or redact headers. If the proxy connects from a
+different address, set `MESH_CLOUD_TRUSTED_PROXIES` to its exact address.
+Keep the backend behind the proxy so the rate limiter can trust the forwarded
+client address.
+Use a proxy that forwards WebSocket upgrades. Keep one relay worker since
+the active WebSocket registry lives in process memory. For hosted container
+platforms, set `MESH_CLOUD_DATABASE` to a SQLAlchemy PostgreSQL connection
+URL and bind `MESH_CLOUD_BIND=0.0.0.0` and `MESH_CLOUD_PORT` to the platform's
+assigned port. Check the platform's WebSocket support and idle limits.
+
+![Mesh Cloud terminal chat preview](assets/mesh-cloud-chat.svg)
+
+## Protocol and trust
+
+- Passwords are Argon2id hashes. Random bearer tokens expire after 15 minutes,
+  are stored only as hashes server-side, and can be revoked on logout.
+  Credentials and tokens go only to the configured origin. HTTP and
+  WebSocket client redirects are rejected.
+- The server manages names, approvals, and routing. It knows who is talking
+  and when, and sees traffic sizes, but honest clients exchange standard
+  TLS 1.3 records inside the relay. Both endpoints verify the exact peer
+  certificate against a locally saved, independently confirmed fingerprint.
+  A relay cannot supply its own certificate and have it accepted silently.
+- Local private keys are files under the user's Mesh directory. This preview
+  relies on local filesystem access controls. It has no OS keychain integration,
+  multi-device identity transfer, or key rotation. Certificates expire after
+  one year. Store backups safely. A compromised endpoint or a peer who accepts
+  an unverified fingerprint is outside the relay threat model.
+- Messages are ordered within one TLS session. The inner stream uses a 4-byte
+  big-endian length and 1–4,096 UTF-8 bytes per message. The relay is live-only
+  and holds bounded buffers in memory. It does not persist or read chat text.
+
+## Limits and verification
+
+This branch is a first working cloud slice. It provides plain-text and Textual chat views through explicit cloud commands. Offline LAN and cloud chat use separate
+identities and commands. A TUI login and contact manager, automatic LAN/cloud switching, offline
+queues, delivery/read receipts, automatic reconnection, encrypted history,
+refresh-token rotation, key management, and account recovery/deletion are
+future work. SQLAlchemy creates the preview schema at startup. This is not a
+migration or upgrade system.
+
+The tests run real HTTP and WebSocket clients against a local relay and verify
+contact authorization and mutual TLS. Compose deployment, remote-host delivery,
+and a hosted six-platform Cloud run need a configured environment. No
+production URL or measured cloud throughput is published.
