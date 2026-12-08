@@ -6,6 +6,7 @@ import os
 import sqlite3
 import sys
 from collections.abc import Sequence
+from contextlib import suppress
 from getpass import getpass
 from importlib.metadata import version
 
@@ -29,11 +30,13 @@ def read_password(prompt: str) -> str:
     return line.rstrip("\r\n")
 
 
+def read_credentials() -> tuple[str, str]:
+    return input("Username: ").strip().lower(), read_password("Password: ")
+
+
 def register_account() -> None:
-    """Create one account in this computer's account store."""
     accounts = Accounts(config_dir())
-    username = input("Username: ").strip()
-    password = read_password("Password: ")
+    username, password = read_credentials()
     if password != read_password("Confirm password: "):
         raise AccountError("Passwords do not match.")
     accounts.register(username, password)
@@ -41,29 +44,70 @@ def register_account() -> None:
 
 
 def sign_in(accounts: Accounts) -> str:
-    username = input("Username: ").strip()
-    return accounts.authenticate(username, read_password("Password: "))
+    return accounts.authenticate(*read_credentials())
 
 
 def start_chat(lan: bool, local: bool, offline: bool = False) -> None:
-    """Use the configured cloud relay or the existing nearby chat lobby."""
-    if not (lan or local or offline) and (
-        os.getenv("MESH_CLOUD_URL") or (config_dir() / "cloud-server").is_file()
-    ):
-        try:
-            from mesh.cloud.cli import run_cloud
-        except ModuleNotFoundError as error:
-            raise ChatError(
-                "Install Mesh with the [cloud] extra, or use mesh start --offline."
-            ) from error
-        run_cloud(argparse.Namespace(action="start", server=None))
-        return
     accounts = Accounts(config_dir())
-    username = sign_in(accounts)
+    if (
+        lan
+        or local
+        or offline
+        or not (
+            os.getenv("MESH_CLOUD_URL") or (config_dir() / "cloud-server").is_file()
+        )
+    ):
+        username = sign_in(accounts)
+    else:
+        username, password = read_credentials()
+        local_login = False
+        with suppress(AccountError):
+            accounts.authenticate(username, password)
+            local_login = True
+
+        try:
+            from mesh.cloud.cli import (
+                cloud_lobby,
+                configured_api,
+                connect_account,
+                identity,
+            )
+
+            api = configured_api()
+            if api is None:
+                raise ChatError("No relay address was configured.")
+            try:
+                connect_account(api, username, password, can_register=local_login)
+                identity(api.origin, username)
+                if not local_login and not accounts.exists(username):
+                    accounts.register(username, password)
+                    local_login = True
+            except (AccountError, ChatError):
+                if api.token:
+                    with suppress(ChatError):
+                        api.logout()
+                raise
+        except ModuleNotFoundError as error:
+            if not local_login:
+                raise ChatError(
+                    "Install Mesh with the [cloud] extra to sign in online."
+                ) from error
+            print("Online messaging is unavailable. Looking for nearby users.")
+        except (AccountError, ChatError) as error:
+            if not local_login:
+                raise
+            print(f"Online sign-in unavailable ({error}). Looking for nearby users.")
+        else:
+            try:
+                if not asyncio.run(cloud_lobby(api, username, nearby=local_login)):
+                    return
+            finally:
+                with suppress(ChatError):
+                    api.logout()
+
     if lan:
         asyncio.run(lan_lobby(username))
-        return
-    if local:
+    elif local:
         asyncio.run(local_lobby(accounts, username))
     else:
         asyncio.run(hybrid_lobby(accounts, username))
@@ -71,12 +115,14 @@ def start_chat(lan: bool, local: bool, offline: bool = False) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="mesh", description="Local-network messaging."
+        prog="mesh",
+        description="Sign in and chat with friends online or nearby.",
+        epilog="For relay setup and account tools, run mesh cloud --help.",
     )
     parser.add_argument(
         "--version", action="version", version="%(prog)s " + version("mesh-lan")
     )
-    commands = parser.add_subparsers(dest="command", required=True)
+    commands = parser.add_subparsers(dest="command", metavar="COMMAND")
     start = commands.add_parser("start", help="Sign in and find someone to chat with.")
     location = start.add_mutually_exclusive_group()
     location.add_argument(
@@ -86,24 +132,29 @@ def build_parser() -> argparse.ArgumentParser:
         "--local", action="store_true", help="Chat in two tabs on this computer."
     )
     location.add_argument(
-        "--offline", action="store_true", help="Use nearby chat with a local account."
+        "--offline",
+        action="store_true",
+        help="Find nearby users without using the relay.",
     )
-    commands.add_parser("register", help="Create a local Mesh account.")
-    profile = commands.add_parser("profile", help="Set up this device's local profile.")
+    commands.add_parser("register", help="Create your Mesh account.")
+    profile = commands.add_parser(
+        "profile", description="Set up this device's local profile."
+    )
     profile.add_argument("--name", required=True, help="Display name for this device.")
-    chat = commands.add_parser("chat", help="Start a private one-to-one chat.")
+    chat = commands.add_parser("chat", description="Start a private one-to-one chat.")
     chat.add_argument("--bind", default="127.0.0.1", help="This device's IPv4 address.")
     chat.add_argument(
         "--port", type=int, default=0, help="Listen port (default: automatic)."
     )
-    commands.add_parser("join", help="Join a chat with an invite.")
+    commands.add_parser("join", description="Join a chat with an invite.")
     cloud = commands.add_parser(
-        "cloud", help="Chat over a configured Mesh Cloud relay."
+        "cloud", description="Relay setup and advanced account tools."
     )
     cloud.add_argument(
         "--server", help="HTTPS server origin (overrides MESH_CLOUD_URL)."
     )
-    commands_cloud = cloud.add_subparsers(dest="action", required=True)
+    cloud.set_defaults(show_cloud_help=cloud.print_help)
+    commands_cloud = cloud.add_subparsers(dest="action")
     commands_cloud.add_parser("start", help="Sign in and choose a contact.")
     commands_cloud.add_parser("register", help="Create a separate cloud account.")
     commands_cloud.add_parser(
@@ -129,7 +180,7 @@ def build_parser() -> argparse.ArgumentParser:
         ("offline", "Chat directly without internet or discovery."),
         ("online", "Chat across different networks through Tailscale."),
     ):
-        direct = commands.add_parser(command, help=help_text)
+        direct = commands.add_parser(command, description=help_text)
         direct.add_argument(
             "peer", nargs="?", help="Host's IPv4 address. Omit to host."
         )
@@ -149,6 +200,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Route the command and translate expected failures into shell exit codes."""
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.command is None:
+        parser.print_help()
+        return 0
+    if args.command == "cloud" and args.action is None:
+        args.show_cloud_help()
+        return 0
 
     try:
         match args.command:

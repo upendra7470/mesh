@@ -28,7 +28,7 @@ origin with the shared server's HTTPS origin.
 
 ```sh
 uv run mesh cloud config http://127.0.0.1:8765
-uv run mesh cloud register
+uv run mesh register
 ```
 
 1. Both run `uv run mesh start` and sign in.
@@ -56,7 +56,7 @@ to use a different minimum. Existing accounts can still sign in.
 | macOS or Linux terminal | Start the relay with `MESH_CLOUD_MIN_PASSWORD_LENGTH=1 uv run mesh-cloud`. |
 | Docker Compose | Add `MESH_CLOUD_MIN_PASSWORD_LENGTH=1` to `.env` and run `docker compose up --build -d mesh`. |
 
-Update the client and run `mesh cloud register` to choose and confirm your password.
+Update the client and run `mesh register` to choose and confirm your password.
 
 ## Self-host with Docker Compose
 
@@ -114,8 +114,9 @@ assigned port. Check the platform's WebSocket support and idle limits.
 
 ## Limits and verification
 
-The Cloud preview provides a guided contact lobby through `mesh start` and an optional Textual chat view through the explicit Cloud commands. Offline LAN and cloud chat use separate
-identities and commands. A TUI login and contact manager, automatic LAN/cloud switching, offline
+The Cloud preview provides a guided contact lobby through `mesh start` and an optional Textual chat view through the explicit Cloud commands. The main CLI shares one sign-in flow across both modes. Relay accounts and
+local credential records are still stored separately, and the relay must be configured once.
+A TUI login and contact manager, offline
 queues, delivery/read receipts, automatic reconnection, encrypted history,
 refresh-token rotation, key management, and account recovery/deletion are
 future work. SQLAlchemy creates the preview schema at startup. This is not a

@@ -63,6 +63,14 @@ def visible(text: str) -> str:
     return "".join(char if char.isprintable() else " " for char in text)
 
 
+class RelayResponseError(ChatError):
+    """The relay returned a usable HTTP error response."""
+
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+
+
 class API:
     def __init__(self, origin: str) -> None:
         self.origin = server_url(origin)
@@ -90,10 +98,11 @@ class API:
                 detail = json.loads(error.read(4096)).get("detail")
             except (ValueError, AttributeError):
                 detail = None
-            raise ChatError(
+            raise RelayResponseError(
+                error.code,
                 visible(detail)
                 if isinstance(detail, str)
-                else f"Cloud request failed ({error.code})."
+                else f"Cloud request failed ({error.code}).",
             ) from error
         except (URLError, TimeoutError) as error:
             raise ChatError(

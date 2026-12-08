@@ -9,6 +9,7 @@ from mesh.chat import ChatError, terminal_line
 from mesh.cli import read_password
 from mesh.cloud.client import (
     API,
+    RelayResponseError,
     UnverifiedContact,
     chat,
     identity,
@@ -31,6 +32,35 @@ def signed_in(api: API, name: str, password: str):
             api.logout()
 
 
+def configured_api(override: str | None = None) -> API | None:
+    config = config_dir() / "cloud-server"
+    origin = override or os.getenv("MESH_CLOUD_URL")
+    if not origin and config.is_file():
+        origin = config.read_text(encoding="utf-8").strip()
+    return API(origin) if origin else None
+
+
+def register_on_relay(api: API, name: str, password: str) -> None:
+    if not password.strip() or len(password) > 128:
+        raise ChatError("Use a nonblank password of up to 128 characters.")
+    directory = identity(api.origin, name, create=True)
+    certificate = (directory / "cert.pem").read_text(encoding="ascii")
+    api.call(
+        "register", {"username": name, "password": password, "certificate": certificate}
+    )
+
+
+def connect_account(api: API, name: str, password: str, *, can_register: bool) -> None:
+    """Link a locally authenticated account, or sign in to an existing account."""
+    try:
+        api.login(name, password)
+    except RelayResponseError as error:
+        if error.status != 401 or not can_register:
+            raise
+        register_on_relay(api, name, password)
+        api.login(name, password)
+
+
 def run_cloud(args: Namespace) -> None:
     config = config_dir() / "cloud-server"
     if args.action == "config":
@@ -40,14 +70,9 @@ def run_cloud(args: Namespace) -> None:
         print(f"Mesh Cloud server: {origin}")
         return
 
-    origin = args.server or os.getenv("MESH_CLOUD_URL")
-    if not origin and config.is_file():
-        origin = config.read_text(encoding="utf-8").strip()
-    if not origin:
-        raise ChatError(
-            "Configure a relay with mesh cloud config https://your-server first."
-        )
-    api = API(origin)
+    api = configured_api(args.server)
+    if api is None:
+        raise ChatError("Set a relay with mesh cloud config https://your-server first.")
     name = normalize(input("Cloud username: "))
     if args.action == "fingerprint":
         directory = identity(api.origin, name)
@@ -55,16 +80,9 @@ def run_cloud(args: Namespace) -> None:
         return
     password = read_password("Cloud password: ")
     if args.action == "register":
-        if not password.strip() or len(password) > 128:
-            raise ChatError("Use a nonblank cloud password of up to 128 characters.")
         if password != read_password("Confirm password: "):
             raise ChatError("Passwords do not match.")
-        directory = identity(api.origin, name, create=True)
-        certificate = (directory / "cert.pem").read_text(encoding="ascii")
-        api.call(
-            "register",
-            {"username": name, "password": password, "certificate": certificate},
-        )
+        register_on_relay(api, name, password)
         print("Cloud account created. Your LAN account remains separate.")
         return
 
@@ -97,9 +115,9 @@ def run_cloud(args: Namespace) -> None:
             )
 
 
-async def cloud_lobby(api: API, name: str) -> None:
+async def cloud_lobby(api: API, name: str, *, nearby: bool = False) -> bool:
     directory = identity(api.origin, name)
-    print(f"Signed in to Mesh Cloud as {name}.")
+    print(f"Signed in as {name}.")
     previous = None
     while True:
         records = sorted(
@@ -112,7 +130,10 @@ async def cloud_lobby(api: API, name: str) -> None:
                 status = record.get("presence", record["status"])
                 print(f"  {index}. {visible(record['name'])} ({visible(status)})")
             previous = records
-        print("Choose a contact number or type a username. /quit to exit.", flush=True)
+        options = " /nearby for nearby users." if nearby else ""
+        print(
+            f"Choose a number or type a username. /quit to exit.{options}", flush=True
+        )
         key = asyncio.create_task(terminal_line())
         try:
             current = records
@@ -138,8 +159,10 @@ async def cloud_lobby(api: API, name: str) -> None:
         finally:
             key.cancel()
         selection = line.strip()
+        if nearby and selection == "/nearby":
+            return True
         if not line or selection == "/quit":
-            return
+            return False
         if not selection:
             previous = None
             continue

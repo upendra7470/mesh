@@ -60,6 +60,15 @@ class Accounts:
                 "That username already exists on this computer."
             ) from error
 
+    def exists(self, username: str) -> bool:
+        with self.database() as db:
+            return (
+                db.execute(
+                    "SELECT 1 FROM accounts WHERE username = ?", (username.lower(),)
+                ).fetchone()
+                is not None
+            )
+
     def authenticate(self, username: str, password: str) -> str:
         username = username.lower()
         with self.database() as db:

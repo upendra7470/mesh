@@ -62,8 +62,8 @@ If the shell cannot find `mesh`, run `uv tool update-shell` and open a new termi
 
 Use this mode for chat across networks without Tailscale. Both people need the
 same publicly reachable **HTTPS Mesh Cloud relay**. Get its URL from whoever
-hosts it. Mesh does not currently ship with a hosted relay. Cloud accounts
-are separate from LAN accounts.
+hosts it. Mesh does not currently ship with a hosted relay. Use the same
+`mesh register` and `mesh start` commands for nearby and online chat.
 
 ### Install the cloud client on both computers
 
@@ -77,20 +77,21 @@ and create your account. Cloud passwords default to 12–128 characters. If you 
 
 ```sh
 mesh cloud config https://YOUR-RELAY-DOMAIN
-mesh cloud register
+mesh register
 ```
 
 ### Connect with a friend
 
-1. Both run `mesh start` and sign in with their cloud accounts.
+1. Both run `mesh start` and sign in. Mesh links the account to the configured relay on first sign-in.
 2. Type your friend's username to send a request. Your friend selects your name
    to accept. The contact list shows when accepted contacts are online.
 3. Both select each other. Mesh displays a fresh eight-digit code on both screens.
    Compare the codes and both type `y` if they match.
 4. Type your messages and use `/quit` to return to the contact list.
 
-Use `mesh start --offline` to use your local account and nearby discovery when
-a cloud relay is configured.
+Mesh looks for nearby users if the relay is unavailable and your credentials work
+on this device. Type `/nearby` in the contacts screen to switch to nearby chat.
+An existing relay username with a different password is kept separate.
 
 ### Host a relay
 

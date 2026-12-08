@@ -228,25 +228,64 @@ def test_cloud_password_minimum(
         api.login("alice", "x")
 
 
-def test_start_uses_cloud_when_configured(
+def test_one_registration_supports_online_and_nearby(
+    cloud_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mesh import cli
+    from mesh.cloud import cli as cloud_cli
+
+    monkeypatch.setenv("MESH_HOME", str(tmp_path / "client"))
+    monkeypatch.setenv("MESH_CLOUD_URL", cloud_url)
+    monkeypatch.setattr("builtins.input", lambda _: "sai")
+    monkeypatch.setattr(cli, "read_password", lambda _: "test-only-password")
+
+    calls: list[str] = []
+
+    async def online(api: API, name: str, *, nearby: bool) -> bool:
+        assert api.token
+        assert nearby
+        calls.append(f"online:{name}")
+        return True
+
+    async def nearby(_accounts: object, name: str) -> None:
+        calls.append(f"nearby:{name}")
+
+    monkeypatch.setattr(cloud_cli, "cloud_lobby", online)
+    monkeypatch.setattr(cli, "hybrid_lobby", nearby)
+    assert cli.main(["register"]) == 0
+    assert cli.main(["start"]) == 0
+    assert cli.main(["start", "--offline"]) == 0
+    assert calls == ["online:sai", "nearby:sai", "nearby:sai"]
+
+    api = API(cloud_url)
+    api.login("sai", "test-only-password")
+    api.logout()
+
+
+def test_start_falls_back_after_relay_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from mesh import cli
     from mesh.cloud import cli as cloud_cli
 
-    (tmp_path / "cloud-server").write_text("http://127.0.0.1:8765")
-    monkeypatch.setattr(cli, "config_dir", lambda: tmp_path)
+    monkeypatch.setenv("MESH_HOME", str(tmp_path))
+    monkeypatch.setenv("MESH_CLOUD_URL", "http://127.0.0.1:8765")
+    monkeypatch.setattr("builtins.input", lambda _: "sai")
+    monkeypatch.setattr(cli, "read_password", lambda _: "chosen-password")
+
+    def unavailable(*args: object, **kwargs: object) -> None:
+        raise ChatError("Could not reach the server.")
+
     calls: list[str] = []
-    monkeypatch.setattr(cloud_cli, "run_cloud", lambda args: calls.append(args.action))
-    monkeypatch.setattr(cli, "sign_in", lambda _: calls.append("offline") or "alice")
 
-    async def nearby(*_args: object) -> None:
-        pass
+    async def nearby(_accounts: object, name: str) -> None:
+        calls.append(name)
 
+    monkeypatch.setattr(cloud_cli, "connect_account", unavailable)
     monkeypatch.setattr(cli, "hybrid_lobby", nearby)
+    assert cli.main(["register"]) == 0
     assert cli.main(["start"]) == 0
-    assert cli.main(["start", "--offline"]) == 0
-    assert calls == ["start", "offline"]
+    assert calls == ["sai"]
 
 
 def test_cloud_lobby_accepts_contact_and_uses_code_verification(
