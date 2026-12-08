@@ -46,8 +46,8 @@ def run_cloud(args: Namespace) -> None:
         return
     password = read_password("Cloud password: ")
     if args.action == "register":
-        if not 12 <= len(password) <= 128:
-            raise ChatError("Use a cloud password between 12 and 128 characters.")
+        if not password.strip() or len(password) > 128:
+            raise ChatError("Use a nonblank cloud password of up to 128 characters.")
         if password != read_password("Confirm password: "):
             raise ChatError("Passwords do not match.")
         directory = identity(api.origin, name, create=True)

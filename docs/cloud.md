@@ -48,6 +48,19 @@ Use `mesh cloud block USER` and `mesh cloud unblock USER` to control access.
 Install the cloud client from the checked-out branch or commit with
 `uv tool install ".[cloud]"`. The server uses `uv tool install ".[server]"`.
 
+## Choose a cloud password minimum
+
+The relay defaults to 12 characters for new accounts. Set
+`MESH_CLOUD_MIN_PASSWORD_LENGTH` to an integer from 1 to 128 on your relay
+to use a different minimum. Existing accounts can still sign in.
+
+| Relay setup | Allow passwords as short as one character |
+| --- | --- |
+| macOS or Linux terminal | Start the relay with `MESH_CLOUD_MIN_PASSWORD_LENGTH=1 uv run mesh-cloud`. |
+| Docker Compose | Add `MESH_CLOUD_MIN_PASSWORD_LENGTH=1` to `.env` and run `docker compose up --build -d mesh`. |
+
+Update the client and run `mesh cloud register` to choose and confirm your password.
+
 ## Self-host with Docker Compose
 
 1. Copy `.env.example` to `.env` and set a random hexadecimal database

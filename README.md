@@ -73,7 +73,7 @@ uv tool update-shell
 ```
 
 Open a new terminal, replace the URL below with your relay's actual address,
-and create your account. Cloud passwords must be 12–128 characters.
+and create your account. Cloud passwords default to 12–128 characters. If you host the relay, you can [change the minimum](docs/cloud.md#choose-a-cloud-password-minimum).
 
 ```sh
 mesh cloud config https://YOUR-RELAY-DOMAIN

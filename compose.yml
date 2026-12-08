@@ -15,6 +15,7 @@ services:
   mesh:
     build: .
     environment:
+      MESH_CLOUD_MIN_PASSWORD_LENGTH: ${MESH_CLOUD_MIN_PASSWORD_LENGTH:-12}
       MESH_CLOUD_DATABASE: postgresql+psycopg://mesh:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@database:5432/mesh
     depends_on:
       database:

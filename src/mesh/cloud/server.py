@@ -39,7 +39,6 @@ class Login(BaseModel):
 
 
 class Registration(Login):
-    password: str = Field(min_length=12, max_length=128)
     certificate: str = Field(max_length=4096)
 
 
@@ -70,6 +69,15 @@ def token_of(header: str | None) -> str:
 
 
 def create_app(database_url: str | None = None) -> FastAPI:
+    setting = "MESH_CLOUD_MIN_PASSWORD_LENGTH"
+    error_message = f"{setting} must be an integer between 1 and 128."
+    try:
+        minimum_password_length = int(os.getenv(setting, "12"))
+    except ValueError as error:
+        raise ValueError(error_message) from error
+    if not 1 <= minimum_password_length <= 128:
+        raise ValueError(error_message)
+
     links: dict[tuple[str, str], Link] = {}
     attempts: dict[str, int] = {}
     window = -1
@@ -141,6 +149,12 @@ def create_app(database_url: str | None = None) -> FastAPI:
     @app.post("/v1/register", status_code=201)
     async def register(data: Registration, request: Request) -> dict[str, str]:
         throttle(request)
+        if len(data.password) < minimum_password_length or not data.password.strip():
+            raise HTTPException(
+                422,
+                f"Use a nonblank cloud password between {minimum_password_length} "
+                "and 128 characters.",
+            )
         user = name_of(data.username)
         try:
             x509.load_pem_x509_certificate(data.certificate.encode())

@@ -18,7 +18,15 @@ from mesh.cloud.transport import EncryptedStream, fingerprint, open_relay, peer_
 
 
 @pytest.fixture
-def cloud_url(tmp_path: Path) -> Iterator[str]:
+def cloud_url(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> Iterator[str]:
+    setting = "MESH_CLOUD_MIN_PASSWORD_LENGTH"
+    minimum = getattr(request, "param", None)
+    if minimum is None:
+        monkeypatch.delenv(setting, raising=False)
+    else:
+        monkeypatch.setenv(setting, minimum)
     app = create_app(f"sqlite:///{(tmp_path / 'cloud.sqlite3').as_posix()}")
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -193,3 +201,26 @@ def test_textual_chat_sends_messages_and_accepts_quit() -> None:
             await pilot.press("enter")
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("cloud_url", "allows_short_password"),
+    [(None, False), ("1", True)],
+    indirect=["cloud_url"],
+)
+def test_cloud_password_minimum(
+    cloud_url: str, allows_short_password: bool, tmp_path: Path
+) -> None:
+    host_context(tmp_path)
+    certificate = (tmp_path / "cert.pem").read_text(encoding="ascii")
+    api = API(cloud_url)
+    registration = {"username": "alice", "certificate": certificate}
+    with pytest.raises(ChatError, match="Use a nonblank cloud password"):
+        api.call("register", registration | {"password": " "})
+
+    if not allows_short_password:
+        with pytest.raises(ChatError, match="between 12 and 128"):
+            api.call("register", registration | {"password": "x"})
+    else:
+        api.call("register", registration | {"password": "x"})
+        api.login("alice", "x")
