@@ -182,7 +182,12 @@ def create_app(database_url: str | None = None) -> FastAPI:
         except StoreError as error:
             raise HTTPException(401, str(error)) from error
         mark_online(user, token)
-        return {"token": token, "expires_in": SESSION_SECONDS}
+        certificate = await run_in_threadpool(app.state.store.certificate, user)
+        return {
+            "token": token,
+            "expires_in": SESSION_SECONDS,
+            "certificate": certificate,
+        }
 
     def mark_online(user: str, token: str) -> None:
         now = time.monotonic()

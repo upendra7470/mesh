@@ -298,7 +298,7 @@ def test_cloud_lobby_accepts_contact_and_uses_code_verification(
     bob, bob_cert = create_account(cloud_url, tmp_path / "bob", "bob")
     bob.call("contacts/alice", {"action": "request"})
 
-    monkeypatch.setattr(cli, "identity", lambda *_: alice_home)
+    monkeypatch.setattr(cli, "account_identity", lambda *_: alice_home)
     answers = iter(["1", "1", "/quit"])
 
     async def read_selection() -> str:
@@ -328,3 +328,51 @@ def test_cloud_lobby_accepts_contact_and_uses_code_verification(
     ]
     alice.logout()
     assert bob.call("contacts")[0]["presence"] == "offline"
+
+
+def test_start_recovers_when_relay_address_changes(
+    cloud_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mesh import cli
+    from mesh.cloud import cli as cloud_cli
+    from mesh.cloud.client import RelayUnavailable, account_identity, identity
+
+    monkeypatch.setenv("MESH_HOME", str(tmp_path))
+    monkeypatch.delenv("MESH_CLOUD_URL", raising=False)
+    previous = "https://old.example"
+    config = tmp_path / "cloud-server"
+    config.write_text(previous, encoding="utf-8")
+    directory = identity(previous, "sai", create=True)
+    certificate = (directory / "cert.pem").read_text(encoding="ascii")
+    password = "test-only-password"
+    API(cloud_url).call(
+        "register",
+        {"username": "sai", "password": password, "certificate": certificate},
+    )
+    cli.Accounts(tmp_path).register("sai", password)
+
+    answers = iter(["sai", cloud_url])
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(cli, "read_password", lambda _: password)
+    connect = cloud_cli.connect_account
+
+    def connect_with_outage(
+        api: API, name: str, secret: str, *, can_register: bool
+    ) -> None:
+        if api.origin == previous:
+            raise RelayUnavailable("Previous address is unavailable.")
+        connect(api, name, secret, can_register=can_register)
+
+    calls: list[str] = []
+
+    async def lobby(api: API, name: str, *, nearby: bool) -> bool:
+        assert account_identity(api, name) == directory
+        calls.append(name)
+        return False
+
+    monkeypatch.setattr(cloud_cli, "connect_account", connect_with_outage)
+    monkeypatch.setattr(cloud_cli, "cloud_lobby", lobby)
+    assert cli.main(["start"]) == 0
+    assert config.read_text(encoding="utf-8") == cloud_url
+    assert calls == ["sai"]

@@ -15,7 +15,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 from websockets.exceptions import ConnectionClosed, WebSocketException
 
 from mesh.chat import ChatError, host_context, terminal_line
-from mesh.cloud.transport import EncryptedStream, open_relay, peer_context
+from mesh.cloud.transport import EncryptedStream, fingerprint, open_relay, peer_context
 from mesh.config import config_dir
 
 NAME = re.compile(r"[a-z0-9_-]{1,32}", re.ASCII)
@@ -63,6 +63,10 @@ def visible(text: str) -> str:
     return "".join(char if char.isprintable() else " " for char in text)
 
 
+class RelayUnavailable(ChatError):
+    """The configured relay could not be reached."""
+
+
 class RelayResponseError(ChatError):
     """The relay returned a usable HTTP error response."""
 
@@ -75,6 +79,7 @@ class API:
     def __init__(self, origin: str) -> None:
         self.origin = server_url(origin)
         self.token = ""
+        self.certificate = ""
 
     def call(self, path: str, payload: dict[str, str] | None = None):
         headers = {"Content-Type": "application/json"}
@@ -94,6 +99,10 @@ class API:
                     raise ChatError("Cloud response is too large.")
                 return json.loads(result)
         except HTTPError as error:
+            if error.code in {502, 503, 504, 530}:
+                raise RelayUnavailable(
+                    f"Relay {self.origin} is unavailable (HTTP {error.code})."
+                ) from error
             try:
                 detail = json.loads(error.read(4096)).get("detail")
             except (ValueError, AttributeError):
@@ -105,14 +114,12 @@ class API:
                 else f"Cloud request failed ({error.code}).",
             ) from error
         except (URLError, TimeoutError) as error:
-            raise ChatError(
-                "Could not reach the configured Mesh Cloud server."
-            ) from error
+            raise RelayUnavailable(f"Could not reach relay {self.origin}.") from error
 
     def login(self, name: str, password: str) -> None:
-        self.token = self.call("login", {"username": name, "password": password})[
-            "token"
-        ]
+        result = self.call("login", {"username": name, "password": password})
+        self.token = result["token"]
+        self.certificate = result.get("certificate", "")
 
     def logout(self) -> None:
         self.call("logout", {})
@@ -131,6 +138,24 @@ def identity(origin: str, name: str, *, create: bool = False) -> Path:
             "This device is missing the account identity. Use the original device."
         )
     return root
+
+
+def account_identity(api: API, name: str) -> Path:
+    """Reuse a local identity after a relay address changes, if the certificate matches."""
+    if not api.certificate:
+        return identity(api.origin, name)
+
+    expected = fingerprint(api.certificate)
+    for directory in (config_dir() / "cloud").glob(f"*/{normalize(name)}"):
+        try:
+            actual = fingerprint((directory / "cert.pem").read_text(encoding="ascii"))
+        except (OSError, ValueError):
+            continue
+        if hmac.compare_digest(actual, expected) and (directory / "key.pem").is_file():
+            return directory
+    raise ChatError(
+        "This device is missing the account identity. Use the original device."
+    )
 
 
 class UnverifiedContact(ChatError):

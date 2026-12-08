@@ -67,18 +67,38 @@ def start_chat(lan: bool, local: bool, offline: bool = False) -> None:
 
         try:
             from mesh.cloud.cli import (
+                account_identity,
                 cloud_lobby,
                 configured_api,
                 connect_account,
-                identity,
+                save_relay,
             )
+            from mesh.cloud.client import RelayUnavailable
 
             api = configured_api()
             if api is None:
                 raise ChatError("No relay address was configured.")
+            changed_address = False
             try:
-                connect_account(api, username, password, can_register=local_login)
-                identity(api.origin, username)
+                try:
+                    connect_account(api, username, password, can_register=local_login)
+                except RelayUnavailable as error:
+                    if not sys.stdin.isatty():
+                        raise
+                    print(error)
+                    address = input(
+                        "Paste the current relay address from your host, or press Enter for nearby chat: "
+                    ).strip()
+                    if not address:
+                        raise
+                    replacement = configured_api(address)
+                    assert replacement is not None
+                    api = replacement
+                    connect_account(api, username, password, can_register=local_login)
+                    changed_address = True
+                account_identity(api, username)
+                if changed_address:
+                    save_relay(api.origin)
                 if not local_login and not accounts.exists(username):
                     accounts.register(username, password)
                     local_login = True

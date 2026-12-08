@@ -91,7 +91,9 @@ mesh register
 
 Mesh looks for nearby users if the relay is unavailable and your credentials work
 on this device. Type `/nearby` in the contacts screen to switch to nearby chat.
-An existing relay username with a different password is kept separate.
+An existing relay username with a different password is kept separate. If a
+temporary relay address stops working, `mesh start` lets you enter the current
+address from your host. Mesh saves it after sign-in succeeds.
 
 ### Host a relay
 

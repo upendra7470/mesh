@@ -11,6 +11,7 @@ from mesh.cloud.client import (
     API,
     RelayResponseError,
     UnverifiedContact,
+    account_identity,
     chat,
     identity,
     normalize,
@@ -61,12 +62,16 @@ def connect_account(api: API, name: str, password: str, *, can_register: bool) -
         api.login(name, password)
 
 
-def run_cloud(args: Namespace) -> None:
+def save_relay(origin: str) -> None:
     config = config_dir() / "cloud-server"
+    config.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    config.write_text(origin, encoding="utf-8")
+
+
+def run_cloud(args: Namespace) -> None:
     if args.action == "config":
         origin = server_url(args.origin)
-        config.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        config.write_text(origin, encoding="utf-8")
+        save_relay(origin)
         print(f"Mesh Cloud server: {origin}")
         return
 
@@ -116,7 +121,7 @@ def run_cloud(args: Namespace) -> None:
 
 
 async def cloud_lobby(api: API, name: str, *, nearby: bool = False) -> bool:
-    directory = identity(api.origin, name)
+    directory = account_identity(api, name)
     print(f"Signed in as {name}.")
     previous = None
     while True:
