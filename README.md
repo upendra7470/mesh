@@ -4,7 +4,7 @@
 
 Windows · macOS · Linux
 
-[Quick start](#quick-start) · [Connection modes](#connection-modes) · [Live test results](#verified-compatibility) · [Learning guide](docs/learning-guide.md)
+[Quick start](#quick-start) · [Cloud quick start](#mesh-cloud-quick-start) · [Connection modes](#connection-modes) · [Live test results](#verified-compatibility) · [Learning guide](docs/learning-guide.md)
 
 ```text
 $ mesh start
@@ -58,12 +58,47 @@ If you received a wheel instead, run `uv tool install --reinstall ./mesh_lan-0.9
 
 If the shell cannot find `mesh`, run `uv tool update-shell` and open a new terminal.
 
-## Mesh Cloud preview
+## Mesh Cloud quick start
 
-Native internet chat is available through an explicitly configured Mesh Cloud
-relay. Install the optional client and follow the [cloud quick start and
-self-hosting guide](docs/cloud.md). Local accounts are separate from cloud
-accounts.
+Use this mode for chat across networks without Tailscale. Both people need the
+same publicly reachable **HTTPS Mesh Cloud relay**. Get its URL from whoever
+hosts it. Mesh does not currently ship with a hosted relay. Cloud accounts
+are separate from LAN accounts.
+
+### Install the cloud client on both computers
+
+```sh
+uv tool install --reinstall --python 3.12 "mesh-lan[cloud] @ git+https://github.com/upendra7470/mesh.git@main"
+uv tool update-shell
+```
+
+Open a new terminal, replace the URL below with your relay's actual address,
+and create your account. Cloud passwords must be 12–128 characters.
+
+```sh
+mesh cloud config https://YOUR-RELAY-DOMAIN
+mesh cloud register
+```
+
+### Connect with a friend
+
+| Step | Alice | Bob |
+| --- | --- | --- |
+| Approve contact | `mesh cloud request bob` | `mesh cloud accept alice` |
+| Show your fingerprint | `mesh cloud fingerprint` | `mesh cloud fingerprint` |
+| Verify the other person | `mesh cloud verify bob BOBS_FINGERPRINT` | `mesh cloud verify alice ALICES_FINGERPRINT` |
+| Open the chatbox | `mesh cloud chat bob --tui` | `mesh cloud chat alice --tui` |
+
+Exchange the full fingerprints through a trusted channel before running the
+verify commands. Open both chats at the same time. Leave with `/quit` or Ctrl+Q.
+Omit `--tui` for plain-text chat.
+
+### Host a relay
+
+The [self-hosting and security guide](docs/cloud.md) covers Docker Compose,
+PostgreSQL, HTTPS, and preview limitations. A loopback server is useful for
+testing in two terminals. A friend on another network needs the public HTTPS
+address of a deployed relay.
 
 ## How a connection works
 
