@@ -18,14 +18,33 @@ Connected. Chatting with chintu.
 
 ## Quick start
 
-**Install once.** Use Python 3.12+ and [uv](https://docs.astral.sh/uv/). Choose the command that matches how you received Mesh.
+### 1. Install the prerequisites
 
-| Source | Install command |
-| --- | --- |
-| Private GitHub repository | `uv tool install --reinstall "git+https://github.com/upendra7470/mesh.git@main"` |
-| Downloaded wheel | `uv tool install --reinstall ./mesh_lan-0.9.0-py3-none-any.whl` |
+Mesh requires Python 3.12 or later. uv can install Python when needed. To install Mesh from the public repository, you'll also need Git. No GitHub account is required.
 
-Run the wheel command from the download folder and use the actual filename. A wheel requires no GitHub account. Its dependencies may need an internet connection during installation.
+**Windows (Command Prompt or PowerShell)**
+
+```cmd
+winget install --id astral-sh.uv -e
+winget install --id Git.Git -e --source winget
+```
+
+Skip any tool you already have. Close the terminal and open a new one after installation. Verify with `uv --version` and `git --version`. If WinGet is unavailable, use the official [uv installation guide](https://docs.astral.sh/uv/getting-started/installation/) and [Git for Windows installer](https://git-scm.com/download/win).
+
+**macOS and Linux:** Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and [Git](https://git-scm.com/install) if they are missing.
+
+### 2. Install or update Mesh
+
+```sh
+uv tool install --reinstall --python 3.12 "git+https://github.com/upendra7470/mesh.git@main"
+uv tool update-shell
+```
+
+Open a new terminal and run `mesh --version`.
+
+If you received a wheel instead, run `uv tool install --reinstall ./mesh_lan-0.9.0-py3-none-any.whl` from the download folder, using the actual filename. Wheel installation does not require Git. Dependency downloads may need internet access.
+
+### 3. Start a chat
 
 **On both computers**
 
