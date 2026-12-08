@@ -82,16 +82,15 @@ mesh cloud register
 
 ### Connect with a friend
 
-| Step | Alice | Bob |
-| --- | --- | --- |
-| Approve contact | `mesh cloud request bob` | `mesh cloud accept alice` |
-| Show your fingerprint | `mesh cloud fingerprint` | `mesh cloud fingerprint` |
-| Verify the other person | `mesh cloud verify bob BOBS_FINGERPRINT` | `mesh cloud verify alice ALICES_FINGERPRINT` |
-| Open the chatbox | `mesh cloud chat bob --tui` | `mesh cloud chat alice --tui` |
+1. Both run `mesh start` and sign in with their cloud accounts.
+2. Type your friend's username to send a request. Your friend selects your name
+   to accept. Press Enter to refresh while waiting.
+3. Both select each other. On first connection, share and enter the fingerprints
+   Mesh shows through a trusted channel. Mesh remembers verified contacts.
+4. Type your messages and use `/quit` to return to the contact list.
 
-Exchange the full fingerprints through a trusted channel before running the
-verify commands. Open both chats at the same time. Leave with `/quit` or Ctrl+Q.
-Omit `--tui` for plain-text chat.
+Use `mesh start --offline` to use your local account and nearby discovery when
+a cloud relay is configured.
 
 ### Host a relay
 

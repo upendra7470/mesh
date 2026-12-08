@@ -124,6 +124,10 @@ def identity(origin: str, name: str, *, create: bool = False) -> Path:
     return root
 
 
+class UnverifiedContact(ChatError):
+    """The contact has no saved fingerprint on this device."""
+
+
 def pin(directory: Path, peer: str, actual: str, expected: str | None = None) -> str:
     with closing(sqlite3.connect(directory / "contacts.sqlite3")) as db, db:
         db.execute(
@@ -144,7 +148,7 @@ def pin(directory: Path, peer: str, actual: str, expected: str | None = None) ->
                 )
             db.execute("INSERT OR IGNORE INTO pins VALUES (?, ?)", (peer, actual))
         elif row is None:
-            raise ChatError("Verify this contact first with mesh cloud verify.")
+            raise UnverifiedContact("Verify this contact first with mesh cloud verify.")
     return actual
 
 

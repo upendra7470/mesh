@@ -7,7 +7,16 @@ from contextlib import contextmanager, suppress
 
 from mesh.chat import ChatError
 from mesh.cli import read_password
-from mesh.cloud.client import API, chat, identity, normalize, pin, server_url, visible
+from mesh.cloud.client import (
+    API,
+    UnverifiedContact,
+    chat,
+    identity,
+    normalize,
+    pin,
+    server_url,
+    visible,
+)
 from mesh.cloud.transport import fingerprint
 from mesh.config import config_dir
 
@@ -60,6 +69,9 @@ def run_cloud(args: Namespace) -> None:
         return
 
     with signed_in(api, name, password):
+        if args.action == "start":
+            cloud_lobby(api, name)
+            return
         if args.action == "contacts":
             for record in api.call("contacts"):
                 name_label = visible(record["name"])
@@ -82,4 +94,70 @@ def run_cloud(args: Namespace) -> None:
             expected = pin(directory, peer, actual)
             asyncio.run(
                 chat(api, name, peer, directory, certificate, expected, tui=args.tui)
+            )
+
+
+def cloud_lobby(api: API, name: str) -> None:
+    directory = identity(api.origin, name)
+    local_fingerprint = fingerprint(
+        (directory / "cert.pem").read_text(encoding="ascii")
+    )
+    print(f"Signed in to Mesh Cloud as {name}.")
+    while True:
+        records = sorted(api.call("contacts"), key=lambda record: record["name"])
+        print("\nContacts")
+        for index, record in enumerate(records, 1):
+            status = record.get("presence", record["status"])
+            print(f"  {index}. {visible(record['name'])} ({visible(status)})")
+
+        selection = input(
+            "Choose a number, type a username, press Enter to refresh, or /quit: "
+        ).strip()
+        if selection == "/quit":
+            return
+        if not selection:
+            continue
+
+        try:
+            if selection.isascii() and selection.isdecimal() and len(selection) <= 6:
+                index = int(selection)
+                # All-numeric usernames can still be entered with an @ prefix.
+                if not 1 <= index <= len(records):
+                    raise ChatError(
+                        "Choose a contact number or type @ followed by a username."
+                    )
+                peer = records[index - 1]["name"]
+            else:
+                peer = normalize(selection.removeprefix("@"))
+            record = next((item for item in records if item["name"] == peer), None)
+            if record is None:
+                api.call(f"contacts/{peer}", {"action": "request"})
+                print(
+                    f"Sent a request to {peer}. Ask them to select your name in Mesh."
+                )
+                continue
+            if record["status"] == "outgoing":
+                print(f"Waiting for {peer} to accept your request.")
+                continue
+            if record["status"] == "incoming":
+                api.call(f"contacts/{peer}", {"action": "accept"})
+
+            certificate = api.call(f"contacts/{peer}/certificate")["certificate"]
+            actual = fingerprint(certificate)
+            try:
+                expected = pin(directory, peer, actual)
+            except UnverifiedContact:
+                print(f"Share your fingerprint with {peer} through a trusted channel:")
+                print(local_fingerprint)
+                supplied = input(
+                    f"Enter the fingerprint from {peer}, or Enter to go back: "
+                ).strip()
+                if not supplied:
+                    continue
+                expected = pin(directory, peer, actual, supplied)
+
+            asyncio.run(chat(api, name, peer, directory, certificate, expected))
+        except (ChatError, TimeoutError) as error:
+            print(
+                f"Mesh Cloud: {str(error) or 'Timed out waiting for the other person.'}"
             )

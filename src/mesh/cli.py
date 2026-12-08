@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import os
 import sqlite3
 import sys
 from collections.abc import Sequence
@@ -44,8 +45,19 @@ def sign_in(accounts: Accounts) -> str:
     return accounts.authenticate(username, read_password("Password: "))
 
 
-def start_chat(lan: bool, local: bool) -> None:
-    """Sign in before making this session visible to other users."""
+def start_chat(lan: bool, local: bool, offline: bool = False) -> None:
+    """Use the configured cloud relay or the existing nearby chat lobby."""
+    if not (lan or local or offline) and (
+        os.getenv("MESH_CLOUD_URL") or (config_dir() / "cloud-server").is_file()
+    ):
+        try:
+            from mesh.cloud.cli import run_cloud
+        except ModuleNotFoundError as error:
+            raise ChatError(
+                "Install Mesh with the [cloud] extra, or use mesh start --offline."
+            ) from error
+        run_cloud(argparse.Namespace(action="start", server=None))
+        return
     accounts = Accounts(config_dir())
     username = sign_in(accounts)
     if lan:
@@ -73,6 +85,9 @@ def build_parser() -> argparse.ArgumentParser:
     location.add_argument(
         "--local", action="store_true", help="Chat in two tabs on this computer."
     )
+    location.add_argument(
+        "--offline", action="store_true", help="Use nearby chat with a local account."
+    )
     commands.add_parser("register", help="Create a local Mesh account.")
     profile = commands.add_parser("profile", help="Set up this device's local profile.")
     profile.add_argument("--name", required=True, help="Display name for this device.")
@@ -89,6 +104,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--server", help="HTTPS server origin (overrides MESH_CLOUD_URL)."
     )
     commands_cloud = cloud.add_subparsers(dest="action", required=True)
+    commands_cloud.add_parser("start", help="Sign in and choose a contact.")
     commands_cloud.add_parser("register", help="Create a separate cloud account.")
     commands_cloud.add_parser(
         "contacts", help="List your contacts and incoming requests."
@@ -147,7 +163,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             case "register":
                 register_account()
             case "start":
-                start_chat(args.lan, args.local)
+                start_chat(args.lan, args.local, args.offline)
             case "chat":
                 if not 0 <= args.port <= 65535:
                     parser.error("the port must be between 0 and 65535")

@@ -224,3 +224,50 @@ def test_cloud_password_minimum(
     else:
         api.call("register", registration | {"password": "x"})
         api.login("alice", "x")
+
+
+def test_start_uses_cloud_when_configured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mesh import cli
+    from mesh.cloud import cli as cloud_cli
+
+    (tmp_path / "cloud-server").write_text("http://127.0.0.1:8765")
+    monkeypatch.setattr(cli, "config_dir", lambda: tmp_path)
+    calls: list[str] = []
+    monkeypatch.setattr(cloud_cli, "run_cloud", lambda args: calls.append(args.action))
+    monkeypatch.setattr(cli, "sign_in", lambda _: calls.append("offline") or "alice")
+
+    async def nearby(*_args: object) -> None:
+        pass
+
+    monkeypatch.setattr(cli, "hybrid_lobby", nearby)
+    assert cli.main(["start"]) == 0
+    assert cli.main(["start", "--offline"]) == 0
+    assert calls == ["start", "offline"]
+
+
+def test_cloud_lobby_accepts_and_remembers_verified_contact(
+    cloud_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mesh.cloud import cli
+
+    alice_home = tmp_path / "alice"
+    alice, _ = create_account(cloud_url, alice_home, "alice")
+    bob, bob_cert = create_account(cloud_url, tmp_path / "bob", "bob")
+    bob.call("contacts/alice", {"action": "request"})
+
+    monkeypatch.setattr(cli, "identity", lambda *_: alice_home)
+    answers = iter(["1", fingerprint(bob_cert), "1", "/quit"])
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    chats: list[tuple[str, str]] = []
+
+    async def record_chat(
+        api: API, name: str, peer: str, directory: Path, certificate: str, expected: str
+    ) -> None:
+        chats.append((peer, expected))
+
+    monkeypatch.setattr(cli, "chat", record_chat)
+    cli.cloud_lobby(alice, "alice")
+    assert chats == [("bob", fingerprint(bob_cert))] * 2
+    assert bob.call("contacts")[0]["status"] == "accepted"
