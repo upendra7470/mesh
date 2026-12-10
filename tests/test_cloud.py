@@ -376,3 +376,22 @@ def test_start_recovers_when_relay_address_changes(
     assert cli.main(["start"]) == 0
     assert config.read_text(encoding="utf-8") == cloud_url
     assert calls == ["sai"]
+
+
+def test_wrong_local_password_does_not_attempt_online_login(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mesh import cli
+    from mesh.cloud import cli as cloud_cli
+
+    monkeypatch.setenv("MESH_HOME", str(tmp_path))
+    monkeypatch.setenv("MESH_CLOUD_URL", "http://127.0.0.1:8765")
+    cli.Accounts(tmp_path).register("alice", "correct-password")
+    monkeypatch.setattr("builtins.input", lambda _: "alice")
+    monkeypatch.setattr(cli, "read_password", lambda _: "wrong-password")
+
+    def unexpected_login(*args: object, **kwargs: object) -> None:
+        pytest.fail("Incorrect local credentials reached the relay")
+
+    monkeypatch.setattr(cloud_cli, "connect_account", unexpected_login)
+    assert cli.main(["start"]) == 1

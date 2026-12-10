@@ -61,7 +61,7 @@ def start_chat(lan: bool, local: bool, offline: bool = False) -> None:
     else:
         username, password = read_credentials()
         local_login = False
-        with suppress(AccountError):
+        if accounts.exists(username):
             accounts.authenticate(username, password)
             local_login = True
 
