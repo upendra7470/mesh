@@ -89,6 +89,10 @@ def create_app(database_url: str | None = None) -> FastAPI:
         url = database_url or os.getenv(
             "MESH_CLOUD_DATABASE", "sqlite:///mesh-cloud.sqlite3"
         )
+        if url.startswith("postgres://"):
+            url = "postgresql+psycopg://" + url.removeprefix("postgres://")
+        elif url.startswith("postgresql://"):
+            url = "postgresql+psycopg://" + url.removeprefix("postgresql://")
         app.state.store = await run_in_threadpool(Store, url)
         try:
             yield
@@ -357,7 +361,7 @@ def main() -> None:
         "mesh.cloud.server:create_app",
         factory=True,
         host=os.getenv("MESH_CLOUD_BIND", "127.0.0.1"),
-        port=int(os.getenv("MESH_CLOUD_PORT", "8765")),
+        port=int(os.getenv("MESH_CLOUD_PORT", os.getenv("PORT", "8765"))),
         workers=1,
         access_log=False,
         forwarded_allow_ips=os.getenv("MESH_CLOUD_TRUSTED_PROXIES", "127.0.0.1"),

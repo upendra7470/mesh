@@ -126,3 +126,15 @@ The tests run real HTTP and WebSocket clients against a local relay and verify
 contact authorization and mutual TLS. Compose deployment, remote-host delivery,
 and a hosted six-platform Cloud run need a configured environment. No
 production URL or measured cloud throughput is published.
+
+## Deploy a test relay on Render
+
+Create a Blueprint from the Mesh GitHub repository in Render, review the
+resources and deploy it. The repository's render.yaml creates a web service
+and Postgres database. Once the service's /ready endpoint reports ready, set
+its HTTPS address on each client using mesh cloud config.
+
+The Blueprint uses free plans for testing. The free database expires after
+30 days and the web service can sleep after inactivity. Use persistent paid
+plans and backups for important accounts. This deployment creates a new account
+database. Existing local relay accounts do not automatically move to it.

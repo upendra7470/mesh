@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: mesh-relay
+    runtime: docker
+    plan: free
+    region: singapore
+    healthCheckPath: /ready
+    envVars:
+      - key: MESH_CLOUD_DATABASE
+        fromDatabase:
+          name: mesh-db
+          property: connectionString
+databases:
+  - name: mesh-db
+    plan: free
+    region: singapore
+    ipAllowList: []
