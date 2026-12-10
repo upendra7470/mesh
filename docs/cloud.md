@@ -93,7 +93,7 @@ assigned port. Check the platform's WebSocket support and idle limits.
 
 ## Protocol and trust
 
-- Passwords are Argon2id hashes. Random bearer tokens expire after 15 minutes,
+- Passwords are Argon2id hashes. Random bearer tokens expire after 15 minutes of inactivity,
   are stored only as hashes server-side, and can be revoked on logout.
   Credentials and tokens go only to the configured origin. HTTP and
   WebSocket client redirects are rejected.

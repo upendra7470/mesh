@@ -395,3 +395,24 @@ def test_wrong_local_password_does_not_attempt_online_login(
 
     monkeypatch.setattr(cloud_cli, "connect_account", unexpected_login)
     assert cli.main(["start"]) == 1
+
+
+def test_active_sessions_refresh_but_expired_sessions_stay_expired(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mesh.cloud import store as storage
+
+    clock = [1000]
+    monkeypatch.setattr(storage.time, "time", lambda: clock[0])
+    store = storage.Store(f"sqlite:///{(tmp_path / 'sessions.sqlite3').as_posix()}")
+    try:
+        store.register("alice", "test-password", "certificate")
+        token = store.login("alice", "test-password")
+        clock[0] += storage.SESSION_SECONDS - 1
+        assert store.authenticate(token) == "alice"
+        clock[0] += storage.SESSION_SECONDS - 1
+        assert store.authenticate(token) == "alice"
+        clock[0] += storage.SESSION_SECONDS
+        assert store.authenticate(token) is None
+    finally:
+        store.engine.dispose()

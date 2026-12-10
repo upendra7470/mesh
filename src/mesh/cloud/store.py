@@ -98,12 +98,16 @@ class Store:
         return token
 
     def authenticate(self, token: str) -> str | None:
-        with self.engine.connect() as db:
+        now = int(time.time())
+        with self.engine.begin() as db:
             return db.scalar(
-                sql.select(sessions.c.name).where(
+                sessions.update()
+                .where(
                     sessions.c.digest == digest(token),
-                    sessions.c.expires > int(time.time()),
+                    sessions.c.expires > now,
                 )
+                .values(expires=now + SESSION_SECONDS)
+                .returning(sessions.c.name)
             )
 
     def logout(self, token: str) -> None:
