@@ -36,7 +36,7 @@ Skip any tool you already have. Close the terminal and open a new one after inst
 ### 2. Install or update Mesh
 
 ```sh
-uv tool install --reinstall --python 3.12 "git+https://github.com/upendra7470/mesh.git@main"
+uv tool install --reinstall --python 3.12 "mesh-lan[cloud] @ git+https://github.com/upendra7470/mesh.git@main"
 uv tool update-shell
 ```
 
@@ -61,8 +61,8 @@ If the shell cannot find `mesh`, run `uv tool update-shell` and open a new termi
 ## Mesh Cloud quick start
 
 Use this mode for chat across networks without Tailscale. Both people need the
-same publicly reachable **HTTPS Mesh Cloud relay**. Get its URL from whoever
-hosts it. Mesh does not currently ship with a hosted relay. Use the same
+same publicly reachable **HTTPS Mesh Cloud relay**. The default relay is hosted on Render. An alternative relay can be configured
+using mesh cloud config. Use the same
 `mesh register` and `mesh start` commands for nearby and online chat.
 
 ### Install the cloud client on both computers
@@ -72,11 +72,9 @@ uv tool install --reinstall --python 3.12 "mesh-lan[cloud] @ git+https://github.
 uv tool update-shell
 ```
 
-Open a new terminal, replace the URL below with your relay's actual address,
-and create your account. Cloud passwords default to 12–128 characters. If you host the relay, you can [change the minimum](docs/cloud.md#choose-a-cloud-password-minimum).
+Open a new terminal and create your account. The default relay requires a password of 12–128 characters.
 
 ```sh
-mesh cloud config https://YOUR-RELAY-DOMAIN
 mesh register
 ```
 

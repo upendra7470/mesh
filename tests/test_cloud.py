@@ -416,3 +416,15 @@ def test_active_sessions_refresh_but_expired_sessions_stay_expired(
         assert store.authenticate(token) is None
     finally:
         store.engine.dispose()
+
+
+def test_default_relay_and_explicit_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mesh.cloud.cli import configured_api
+
+    monkeypatch.setenv("MESH_HOME", str(tmp_path))
+    monkeypatch.delenv("MESH_CLOUD_URL", raising=False)
+    assert configured_api().origin == "https://mesh-relay-8eem.onrender.com"
+    (tmp_path / "cloud-server").write_text("http://127.0.0.1:8765")
+    assert configured_api().origin == "http://127.0.0.1:8765"

@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import importlib.util
 import os
 import sqlite3
 import sys
@@ -54,7 +55,9 @@ def start_chat(lan: bool, local: bool, offline: bool = False) -> None:
         or local
         or offline
         or not (
-            os.getenv("MESH_CLOUD_URL") or (config_dir() / "cloud-server").is_file()
+            os.getenv("MESH_CLOUD_URL")
+            or (config_dir() / "cloud-server").is_file()
+            or importlib.util.find_spec("websockets") is not None
         )
     ):
         username = sign_in(accounts)

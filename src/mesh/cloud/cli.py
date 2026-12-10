@@ -22,6 +22,8 @@ from mesh.cloud.client import (
 from mesh.cloud.transport import fingerprint
 from mesh.config import config_dir
 
+DEFAULT_RELAY = "https://mesh-relay-8eem.onrender.com"
+
 
 @contextmanager
 def signed_in(api: API, name: str, password: str):
@@ -33,12 +35,12 @@ def signed_in(api: API, name: str, password: str):
             api.logout()
 
 
-def configured_api(override: str | None = None) -> API | None:
+def configured_api(override: str | None = None) -> API:
     config = config_dir() / "cloud-server"
     origin = override or os.getenv("MESH_CLOUD_URL")
     if not origin and config.is_file():
         origin = config.read_text(encoding="utf-8").strip()
-    return API(origin) if origin else None
+    return API(origin or DEFAULT_RELAY)
 
 
 def register_on_relay(api: API, name: str, password: str) -> None:
