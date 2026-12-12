@@ -4,7 +4,9 @@ import argparse
 import asyncio
 import importlib.util
 import os
+import shutil
 import sqlite3
+import subprocess
 import sys
 from collections.abc import Sequence
 from contextlib import suppress
@@ -146,6 +148,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--version", action="version", version="%(prog)s " + version("mesh-lan")
     )
     commands = parser.add_subparsers(dest="command", metavar="COMMAND")
+    commands.add_parser("update", help="Install the latest Mesh from GitHub with uv.")
     start = commands.add_parser("start", help="Sign in and find someone to chat with.")
     location = start.add_mutually_exclusive_group()
     location.add_argument(
@@ -232,6 +235,18 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         match args.command:
+            case "update":
+                uv = shutil.which("uv")
+                if not uv:
+                    raise ChatError("Install uv before running mesh update.")
+                extras = (
+                    "cloud,server" if importlib.util.find_spec("uvicorn") else "cloud"
+                )
+                package = f"mesh-lan[{extras}] @ git+https://github.com/upendra7470/mesh.git@main"
+                return subprocess.run(
+                    [uv, "tool", "install", "--reinstall", "--python", "3.12", package],
+                    check=False,
+                ).returncode
             case "cloud":
                 try:
                     from mesh.cloud.cli import run_cloud
