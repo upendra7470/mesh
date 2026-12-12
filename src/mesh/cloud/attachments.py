@@ -22,7 +22,7 @@ def encode_file(path: Path) -> str:
 def decode_file(message: str) -> tuple[str, bytes]:
     name, payload = json.loads(message.removeprefix(PREFIX))
     if not isinstance(name, str) or not isinstance(payload, str):
-        raise ValueError("Malformed attachment.")
+        raise TypeError("Malformed attachment.")
     data = base64.b64decode(payload, validate=True)
     if len(data) > LIMIT:
         raise ValueError("Oversized attachment.")
