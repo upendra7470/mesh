@@ -10,6 +10,7 @@ from mesh.cli import read_password
 from mesh.cloud.client import (
     API,
     RelayResponseError,
+    RelayUnavailable,
     UnverifiedContact,
     account_identity,
     chat,
@@ -143,12 +144,22 @@ async def cloud_lobby(api: API, name: str, *, nearby: bool = False) -> bool:
         )
         key = asyncio.create_task(terminal_line())
         try:
+            reconnecting = False
             current = records
             while not (await asyncio.wait({key}, timeout=5))[0]:
-                updated = sorted(
-                    await asyncio.to_thread(api.call, "contacts"),
-                    key=lambda record: record["name"],
-                )
+                try:
+                    updated = sorted(
+                        await asyncio.to_thread(api.call, "contacts"),
+                        key=lambda record: record["name"],
+                    )
+                except RelayUnavailable:
+                    if not reconnecting:
+                        print("Connection interrupted. Retrying…", flush=True)
+                    reconnecting = True
+                    continue
+                if reconnecting:
+                    print("Connected again.", flush=True)
+                    reconnecting = False
                 if updated != current:
                     print(
                         "\nContact list updated. Press Enter to refresh, or type a username.",
