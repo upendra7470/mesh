@@ -299,7 +299,7 @@ def test_cloud_lobby_accepts_contact_and_uses_code_verification(
     bob.call("contacts/alice", {"action": "request"})
 
     monkeypatch.setattr(cli, "account_identity", lambda *_: alice_home)
-    answers = iter(["1", "1", "/quit"])
+    answers = iter(["1", "/box bob", "/quit"])
 
     async def read_selection() -> str:
         return next(answers)
@@ -316,8 +316,10 @@ def test_cloud_lobby_accepts_contact_and_uses_code_verification(
         expected: str,
         *,
         verify_code: bool,
+        tui: bool,
     ) -> None:
         assert verify_code
+        assert tui == bool(chats)
         chats.append((peer, expected))
 
     monkeypatch.setattr(cli, "chat", record_chat)
