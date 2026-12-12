@@ -181,6 +181,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     cloud.set_defaults(show_cloud_help=cloud.print_help)
     commands_cloud = cloud.add_subparsers(dest="action")
+    commands_cloud.add_parser(
+        "logout-others", help="Revoke other sessions for this account."
+    )
     commands_cloud.add_parser("start", help="Sign in and choose a contact.")
     commands_cloud.add_parser("register", help="Create a separate cloud account.")
     commands_cloud.add_parser(

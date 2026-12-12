@@ -430,3 +430,13 @@ def test_default_relay_and_explicit_override(
     assert configured_api().origin == "https://mesh-relay-8eem.onrender.com"
     (tmp_path / "cloud-server").write_text("http://127.0.0.1:8765")
     assert configured_api().origin == "http://127.0.0.1:8765"
+
+
+def test_revoke_other_sessions(cloud_url: str, tmp_path: Path) -> None:
+    first, _ = create_account(cloud_url, tmp_path / "alice", "alice")
+    second = API(cloud_url)
+    second.login("alice", "test-only-password")
+    second.call("logout-others", {})
+    with pytest.raises(ChatError):
+        first.call("contacts")
+    assert second.call("contacts") == []

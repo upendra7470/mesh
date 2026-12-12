@@ -98,6 +98,10 @@ def run_cloud(args: Namespace) -> None:
         if args.action == "start":
             asyncio.run(cloud_lobby(api, name))
             return
+        if args.action == "logout-others":
+            api.call("logout-others", {})
+            print("Other sessions revoked.")
+            return
         if args.action == "contacts":
             for record in api.call("contacts"):
                 name_label = visible(record["name"])

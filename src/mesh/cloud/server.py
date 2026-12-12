@@ -199,6 +199,14 @@ def create_app(database_url: str | None = None) -> FastAPI:
             del presence[expired]
         presence[token] = (user, now + 25)
 
+    @app.post("/v1/logout-others")
+    async def logout_others(
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, str]:
+        user, token = await authenticate(authorization)
+        await run_in_threadpool(app.state.store.revoke_others, user, token)
+        return {"status": "revoked"}
+
     @app.post("/v1/logout")
     async def logout(
         authorization: str | None = Header(default=None),
