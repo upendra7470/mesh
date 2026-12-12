@@ -16,6 +16,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 from websockets.exceptions import ConnectionClosed, WebSocketException
 
 from mesh.chat import ChatError, host_context, terminal_line
+from mesh.cloud.attachments import PREFIX, decode_file, encode_file
 from mesh.cloud.history import History
 from mesh.cloud.transport import EncryptedStream, fingerprint, open_relay, peer_context
 from mesh.config import config_dir
@@ -244,11 +245,35 @@ async def chat(
                 for entry in history.recent():
                     print(visible(entry))
 
+            pending: bytes | None = None
+
             async def sending() -> None:
+                nonlocal pending
                 while line := await terminal_line():
                     message = line.rstrip("\r\n")
                     if message == "/quit":
                         return
+                    if message.startswith("/save "):
+                        if pending is None:
+                            print("No pending attachment.")
+                            continue
+                        try:
+                            with Path(message[6:]).expanduser().open("xb") as target:
+                                target.write(pending)
+                            pending = None
+                            print("Saved attachment.")
+                        except OSError as error:
+                            print(error)
+                        continue
+                    if message.startswith("/send "):
+                        try:
+                            await stream.send(
+                                encode_file(Path(message[6:]).expanduser())
+                            )
+                            print("Sent attachment.")
+                        except (OSError, ValueError) as error:
+                            print(error)
+                        continue
                     if message:
                         if len(message.encode()) > 4096:
                             print("Message exceeds 4,096 UTF-8 bytes.", flush=True)
@@ -258,8 +283,19 @@ async def chat(
                             history.append("You", message)
 
             async def receiving() -> None:
+                nonlocal pending
                 while True:
                     message = await stream.receive()
+                    if message.startswith(PREFIX):
+                        try:
+                            filename, pending = decode_file(message)
+                        except (TypeError, ValueError):
+                            print("Invalid attachment.")
+                            continue
+                        print(
+                            f"Latest attachment: {visible(filename)} ({len(pending)} bytes). Use /save PATH."
+                        )
+                        continue
                     if history:
                         history.append(peer, message)
                     print(f"{peer}: {visible(message)}", flush=True)
