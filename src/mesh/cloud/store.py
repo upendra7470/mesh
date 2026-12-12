@@ -110,6 +110,14 @@ class Store:
                 .returning(sessions.c.name)
             )
 
+    def revoke_others(self, name: str, current: str) -> None:
+        with self.engine.begin() as db:
+            db.execute(
+                sessions.delete().where(
+                    sessions.c.name == name, sessions.c.digest != digest(current)
+                )
+            )
+
     def logout(self, token: str) -> None:
         with self.engine.begin() as db:
             db.execute(sessions.delete().where(sessions.c.digest == digest(token)))
