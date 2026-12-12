@@ -3,6 +3,7 @@
 import asyncio
 import hmac
 import json
+import os
 import re
 import sqlite3
 from contextlib import closing
@@ -15,6 +16,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 from websockets.exceptions import ConnectionClosed, WebSocketException
 
 from mesh.chat import ChatError, host_context, terminal_line
+from mesh.cloud.history import History
 from mesh.cloud.transport import EncryptedStream, fingerprint, open_relay, peer_context
 from mesh.config import config_dir
 
@@ -235,6 +237,13 @@ async def chat(
                 f"Verified encrypted chat with {peer}. Type /quit to leave.", flush=True
             )
 
+            history = (
+                History(directory, peer) if os.getenv("MESH_HISTORY") == "1" else None
+            )
+            if history:
+                for entry in history.recent():
+                    print(visible(entry))
+
             async def sending() -> None:
                 while line := await terminal_line():
                     message = line.rstrip("\r\n")
@@ -245,10 +254,14 @@ async def chat(
                             print("Message exceeds 4,096 UTF-8 bytes.", flush=True)
                             continue
                         await stream.send(message)
+                        if history:
+                            history.append("You", message)
 
             async def receiving() -> None:
                 while True:
                     message = await stream.receive()
+                    if history:
+                        history.append(peer, message)
                     print(f"{peer}: {visible(message)}", flush=True)
 
             tasks = (asyncio.create_task(sending()), asyncio.create_task(receiving()))
