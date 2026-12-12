@@ -92,12 +92,14 @@ class API:
         )
         try:
             with build_opener(ProxyHandler({}), NoRedirect()).open(
-                request, timeout=10
+                request, timeout=75 if path == "login" else 10
             ) as response:
                 result = response.read(131_073)
                 if len(result) > 131_072:
                     raise ChatError("Cloud response is too large.")
                 return json.loads(result)
+        except ValueError as error:
+            raise RelayUnavailable("The relay returned an invalid response.") from error
         except HTTPError as error:
             if error.code in {502, 503, 504, 530}:
                 raise RelayUnavailable(

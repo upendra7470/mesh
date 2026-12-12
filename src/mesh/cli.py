@@ -225,8 +225,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command is None:
-        parser.print_help()
-        return 0
+        args = parser.parse_args(["start"])
     if args.command == "cloud" and args.action is None:
         args.show_cloud_help()
         return 0
