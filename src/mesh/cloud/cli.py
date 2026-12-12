@@ -133,14 +133,18 @@ async def cloud_lobby(api: API, name: str, *, nearby: bool = False) -> bool:
             key=lambda record: record["name"],
         )
         if records != previous:
-            print("\nContacts")
+            online = sum(record.get("presence") == "online" for record in records)
+            print(f"\nContacts · {online} online")
+            if not records:
+                print("Type a friend's username to send your first request.")
             for index, record in enumerate(records, 1):
                 status = record.get("presence", record["status"])
                 print(f"  {index}. {visible(record['name'])} ({visible(status)})")
             previous = records
         options = " /nearby for nearby users." if nearby else ""
         print(
-            f"Choose a number or type a username. /quit to exit.{options}", flush=True
+            f"Choose a number or username. /box NAME opens the chatbox. /quit to exit.{options}",
+            flush=True,
         )
         key = asyncio.create_task(terminal_line())
         try:
@@ -186,6 +190,9 @@ async def cloud_lobby(api: API, name: str, *, nearby: bool = False) -> bool:
             continue
 
         try:
+            use_tui = selection.startswith("/box ")
+            if use_tui:
+                selection = selection.removeprefix("/box ").strip()
             if selection.isascii() and selection.isdecimal() and len(selection) <= 6:
                 index = int(selection)
                 if not 1 <= index <= len(records):
@@ -213,7 +220,14 @@ async def cloud_lobby(api: API, name: str, *, nearby: bool = False) -> bool:
             except UnverifiedContact:
                 pass
             await chat(
-                api, name, peer, directory, certificate, actual, verify_code=True
+                api,
+                name,
+                peer,
+                directory,
+                certificate,
+                actual,
+                verify_code=True,
+                tui=use_tui,
             )
         except (ChatError, TimeoutError) as error:
             print(
