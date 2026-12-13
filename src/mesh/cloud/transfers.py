@@ -1,11 +1,18 @@
 """Bounded, sequential file transfers over verified Mesh sessions."""
 
+import asyncio
 import base64
 import hashlib
 import json
+import shutil
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
+
+from mesh.cloud.attachments import PREFIX as ATTACHMENT
+from mesh.cloud.attachments import decode_file, encode_file
+from mesh.cloud.transport import ESCAPE
 
 
 class Stream(Protocol):
@@ -18,7 +25,9 @@ LIMIT = 64 * 1024 * 1024
 CHUNK = 3000
 
 
-async def send_file(path: Path, stream: Stream) -> None:
+async def send_file(
+    path: Path, stream: Stream, progress: Callable[[str], None] = print
+) -> None:
     size = path.stat().st_size
     if not path.is_file() or not 0 < size <= LIMIT:
         raise ValueError("Choose a regular file from 1 byte to 64 MiB.")
@@ -34,7 +43,7 @@ async def send_file(path: Path, stream: Stream) -> None:
             await stream.send(PREFIX + base64.b64encode(data).decode())
             sent += len(data)
             if sent == size or sent % (CHUNK * 128) == 0:
-                print(f"Sent {sent}/{size} bytes", flush=True)
+                progress(f"Sent {sent}/{size} bytes")
         await stream.send(PREFIX + digest.hexdigest())
 
 
@@ -75,3 +84,56 @@ async def receive_file(header: str, stream: Stream, target: Path) -> str:
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+
+
+class Files:
+    """Keep one verified download per conversation, shared by both interfaces."""
+
+    def __init__(self, stream: Stream, folder: Path, notify: Callable[[str], None]):
+        self.stream = stream
+        self.notify = notify
+        self.pending = folder / "verified"
+
+    async def command(self, line: str) -> bool:
+        command, space, argument = line.partition(" ")
+        if command not in {"/send", "/file", "/save"} or not space:
+            return False
+        try:
+            path = Path(argument).expanduser()
+            if command == "/save":
+                if not self.pending.exists():
+                    self.notify("No pending attachment.")
+                    return True
+                with self.pending.open("rb") as source, path.open("xb") as target:
+                    shutil.copyfileobj(source, target)
+                self.pending.unlink()
+                self.notify("Saved attachment.")
+            elif command == "/file":
+                await send_file(path, self.stream, self.notify)
+            else:
+                await self.stream.send(encode_file(path))
+                self.notify("Sent attachment.")
+        except (TimeoutError, ConnectionError):
+            raise
+        except (ValueError, OSError) as error:
+            self.notify(str(error))
+        return True
+
+    async def receive(self, message: str) -> str | None:
+        if message.startswith(PREFIX):
+            try:
+                parse_header(message)
+            except ValueError:
+                return message
+            async with asyncio.timeout(600):
+                filename = await receive_file(message, self.stream, self.pending)
+        elif message.startswith(ATTACHMENT):
+            try:
+                filename, data = decode_file(message)
+            except (ValueError, TypeError):
+                return message
+            self.pending.write_bytes(data)
+        else:
+            return message.removeprefix(ESCAPE)
+        self.notify(f"Verified file: {filename}. Use /save PATH.")
+        return None

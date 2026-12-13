@@ -158,6 +158,8 @@ def start_chat(lan: bool, local: bool, offline: bool = False) -> None:
         asyncio.run(lan_lobby(username))
     elif local:
         asyncio.run(local_lobby(accounts, username))
+    elif offline:
+        asyncio.run(hybrid_lobby(accounts, username, offline=True))
     else:
         asyncio.run(hybrid_lobby(accounts, username))
 

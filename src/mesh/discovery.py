@@ -53,7 +53,10 @@ async def advertise_lan(
     """Publish our endpoint and track other Mesh service names."""
     host_id = uuid4().hex
     instance = f"{host_id}.{SERVICE}"
-    async with AsyncZeroconf(ip_version=IPVersion.V4Only) as discovery:
+    async with AsyncZeroconf(
+        ip_version=IPVersion.V4Only,
+        interfaces=[str(ipaddress.IPv4Address(ip)) for ip in addresses],
+    ) as discovery:
         services: set[str] = set()
 
         def changed(

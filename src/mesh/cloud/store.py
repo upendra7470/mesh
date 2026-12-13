@@ -17,6 +17,12 @@ users = sql.Table(
     sql.Column("password_hash", sql.Text, nullable=False),
     sql.Column("certificate", sql.Text, nullable=False),
 )
+renewals = sql.Table(
+    "renewals",
+    metadata,
+    sql.Column("name", sql.String(32), sql.ForeignKey("users.name"), primary_key=True),
+    sql.Column("certificate", sql.Text, nullable=False),
+)
 contacts = sql.Table(
     "contacts",
     metadata,
@@ -38,9 +44,11 @@ sessions = sql.Table(
     metadata,
     sql.Column("digest", sql.String(64), primary_key=True),
     sql.Column("name", sql.String(32), sql.ForeignKey("users.name"), nullable=False),
+    sql.Column("deadline", sql.BigInteger, nullable=False),
     sql.Column("expires", sql.Integer, nullable=False, index=True),
 )
 SESSION_SECONDS = 900
+MAX_SESSION_SECONDS = 12 * 3600
 
 
 class StoreError(Exception):
@@ -62,6 +70,17 @@ class Store:
         self.hasher = PasswordHasher()
         self.dummy_hash = self.hasher.hash(secrets.token_urlsafe())
         metadata.create_all(self.engine)
+        # Pre-upgrade sessions have no absolute deadline. Expire them on migration.
+        if "deadline" not in {
+            c["name"] for c in sql.inspect(self.engine).get_columns("sessions")
+        }:
+            with self.engine.begin() as db:
+                db.execute(
+                    sql.text(
+                        "ALTER TABLE sessions ADD COLUMN deadline BIGINT NOT NULL DEFAULT 0"
+                    )
+                )
+                db.execute(sessions.delete().where(sessions.c.deadline == 0))
 
     def register(self, name: str, password: str, certificate: str) -> None:
         password_hash = self.hasher.hash(password)
@@ -92,23 +111,49 @@ class Store:
             db.execute(sessions.delete().where(sessions.c.expires <= now))
             db.execute(
                 sessions.insert().values(
-                    digest=digest(token), name=name, expires=now + SESSION_SECONDS
+                    digest=digest(token),
+                    name=name,
+                    expires=now + SESSION_SECONDS,
+                    deadline=now + MAX_SESSION_SECONDS,
                 )
             )
         return token
 
-    def authenticate(self, token: str) -> str | None:
+    def authenticate(self, token: str, *, active: bool = True) -> str | None:
         now = int(time.time())
+        valid = (
+            sessions.c.digest == digest(token),
+            sessions.c.expires > now,
+            sessions.c.deadline > now,
+        )
         with self.engine.begin() as db:
+            if not active:
+                return db.scalar(sql.select(sessions.c.name).where(*valid))
             return db.scalar(
                 sessions.update()
-                .where(
-                    sessions.c.digest == digest(token),
-                    sessions.c.expires > now,
+                .where(*valid)
+                .values(
+                    expires=sql.case(
+                        (
+                            sessions.c.deadline < now + SESSION_SECONDS,
+                            sessions.c.deadline,
+                        ),
+                        else_=now + SESSION_SECONDS,
+                    )
                 )
-                .values(expires=now + SESSION_SECONDS)
                 .returning(sessions.c.name)
             )
+
+    def renewal(self, name: str) -> str | None:
+        with self.engine.connect() as db:
+            return db.scalar(
+                sql.select(renewals.c.certificate).where(renewals.c.name == name)
+            )
+
+    def save_renewal(self, name: str, pem: str) -> None:
+        with self.engine.begin() as db:
+            db.execute(renewals.delete().where(renewals.c.name == name))
+            db.execute(renewals.insert().values(name=name, certificate=pem))
 
     def revoke_others(self, name: str, current: str) -> None:
         with self.engine.begin() as db:

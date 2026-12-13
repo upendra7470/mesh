@@ -133,17 +133,39 @@ def run_cloud(args: Namespace) -> None:
             print(f"Contact action complete: {args.action} {peer}")
             return
 
-        directory = identity(api.origin, name)
-        certificate = api.call(f"contacts/{peer}/certificate")["certificate"]
-        actual = fingerprint(certificate)
+        directory = account_identity(api, name)
+        certificate, actual = api.peer_certificate(peer)
         if args.action == "verify":
             pin(directory, peer, actual, args.fingerprint)
             print(f"Saved verified identity for {peer}.")
         else:
             expected = pin(directory, peer, actual)
             asyncio.run(
-                chat(api, name, peer, directory, certificate, expected, tui=args.tui)
+                chat(
+                    api,
+                    name,
+                    peer,
+                    directory,
+                    certificate,
+                    fingerprint(certificate),
+                    identity_pin=expected,
+                    tui=args.tui,
+                )
             )
+
+
+async def load_contacts(api: API) -> list[dict[str, str]]:
+    """Retry safe reads. Authentication failures must return to sign-in."""
+    for delay in (1, 2, 4, 0):
+        try:
+            records = await asyncio.to_thread(api.call, "contacts")
+            return sorted(records, key=lambda record: record["name"])
+        except RelayUnavailable:
+            if not delay:
+                raise
+            print(f"Connection interrupted. Retrying in {delay}s…", flush=True)
+            await asyncio.sleep(delay)
+    raise RelayUnavailable("Relay unavailable.")
 
 
 async def cloud_lobby(api: API, name: str, *, nearby: bool = False) -> bool:
@@ -151,10 +173,13 @@ async def cloud_lobby(api: API, name: str, *, nearby: bool = False) -> bool:
     print(f"Signed in as {name}.")
     previous = None
     while True:
-        records = sorted(
-            await asyncio.to_thread(api.call, "contacts"),
-            key=lambda record: record["name"],
-        )
+        try:
+            records = await load_contacts(api)
+        except RelayUnavailable:
+            if not nearby:
+                raise
+            print("Relay unavailable. Switching to nearby chat.")
+            return True
         if records != previous:
             online = sum(record.get("presence") == "online" for record in records)
             print(f"\nContacts · {online} online")
@@ -171,22 +196,24 @@ async def cloud_lobby(api: API, name: str, *, nearby: bool = False) -> bool:
         )
         key = asyncio.create_task(terminal_line())
         try:
-            reconnecting = False
             current = records
             while not (await asyncio.wait({key}, timeout=5))[0]:
+                refresh = asyncio.create_task(load_contacts(api))
                 try:
-                    updated = sorted(
-                        await asyncio.to_thread(api.call, "contacts"),
-                        key=lambda record: record["name"],
+                    await asyncio.wait(
+                        {key, refresh}, return_when=asyncio.FIRST_COMPLETED
                     )
+                    if key.done():
+                        break
+                    updated = await refresh
                 except RelayUnavailable:
-                    if not reconnecting:
-                        print("Connection interrupted. Retrying…", flush=True)
-                    reconnecting = True
-                    continue
-                if reconnecting:
-                    print("Connected again.", flush=True)
-                    reconnecting = False
+                    if not nearby:
+                        raise
+                    print("Relay unavailable. Switching to nearby chat.")
+                    return True
+                finally:
+                    refresh.cancel()
+                    await asyncio.gather(refresh, return_exceptions=True)
                 if updated != current:
                     print(
                         "\nContact list updated. Press Enter to refresh, or type a username.",
@@ -236,22 +263,35 @@ async def cloud_lobby(api: API, name: str, *, nearby: bool = False) -> bool:
             if record["status"] == "incoming":
                 api.call(f"contacts/{peer}", {"action": "accept"})
 
-            certificate = api.call(f"contacts/{peer}/certificate")["certificate"]
-            actual = fingerprint(certificate)
-            try:
-                pin(directory, peer, actual)
-            except UnverifiedContact:
-                pass
-            await chat(
-                api,
-                name,
-                peer,
-                directory,
-                certificate,
-                actual,
-                verify_code=True,
-                tui=use_tui,
-            )
+            for delay in (1, 2, 4, 0):
+                try:
+                    certificate, actual = await asyncio.to_thread(
+                        api.peer_certificate, peer
+                    )
+                    try:
+                        pin(directory, peer, actual)
+                    except UnverifiedContact:
+                        pass
+                    await chat(
+                        api,
+                        name,
+                        peer,
+                        directory,
+                        certificate,
+                        fingerprint(certificate),
+                        identity_pin=actual,
+                        verify_code=True,
+                        tui=use_tui,
+                    )
+                    break
+                except RelayUnavailable:
+                    if not delay:
+                        raise
+                    print(
+                        f"Reconnecting to {peer} in {delay}s. Verify the new code before chatting.",
+                        flush=True,
+                    )
+                    await asyncio.sleep(delay)
         except (ChatError, TimeoutError) as error:
             print(
                 f"Mesh Cloud: {str(error) or 'Timed out waiting for the other person.'}"

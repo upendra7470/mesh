@@ -23,6 +23,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
+from mesh.chat import ChatError
+from mesh.cloud.renewal import validate_renewal
 from mesh.cloud.store import SESSION_SECONDS, Store, StoreError
 
 LIMIT = 16_384
@@ -42,6 +44,10 @@ class Registration(Login):
     certificate: str = Field(max_length=4096)
 
 
+class Renewal(BaseModel):
+    certificate: str = Field(max_length=4096)
+
+
 class ContactAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -50,6 +56,7 @@ class ContactAction(BaseModel):
 
 @dataclass
 class Link:
+    interrupted: bool = False
     ready: asyncio.Event = field(default_factory=asyncio.Event)
     queue: asyncio.Queue[bytes | None] = field(default_factory=lambda: asyncio.Queue(8))
 
@@ -78,6 +85,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
     if not 1 <= minimum_password_length <= 128:
         raise ValueError(error_message)
 
+    permission_version = 0
     links: dict[tuple[str, str], Link] = {}
     attempts: dict[str, int] = {}
     presence: dict[str, tuple[str, float]] = {}
@@ -129,9 +137,13 @@ def create_app(database_url: str | None = None) -> FastAPI:
             raise HTTPException(429, "Try again in a minute")
         attempts[ip] = attempts.get(ip, 0) + 1
 
-    async def authenticate(header: str | None) -> tuple[str, str]:
+    async def authenticate(
+        header: str | None, *, active: bool = True
+    ) -> tuple[str, str]:
         token = token_of(header)
-        user = await run_in_threadpool(app.state.store.authenticate, token)
+        user = await run_in_threadpool(
+            app.state.store.authenticate, token, active=active
+        )
         if user is None:
             raise HTTPException(401, "Session expired or revoked")
         return user, token
@@ -191,7 +203,22 @@ def create_app(database_url: str | None = None) -> FastAPI:
             "token": token,
             "expires_in": SESSION_SECONDS,
             "certificate": certificate,
+            "renewed": await run_in_threadpool(app.state.store.renewal, user)
+            or certificate,
         }
+
+    @app.post("/v1/renew")
+    async def renew(
+        data: Renewal, authorization: str | None = Header(default=None)
+    ) -> dict[str, str]:
+        user, _ = await authenticate(authorization)
+        original = await run_in_threadpool(app.state.store.certificate, user)
+        try:
+            validate_renewal(original, data.certificate)
+        except (ChatError, ValueError) as error:
+            raise HTTPException(422, "Invalid certificate renewal") from error
+        await run_in_threadpool(app.state.store.save_renewal, user, data.certificate)
+        return {"status": "renewed"}
 
     def mark_online(user: str, token: str) -> None:
         now = time.monotonic()
@@ -205,6 +232,8 @@ def create_app(database_url: str | None = None) -> FastAPI:
     ) -> dict[str, str]:
         user, token = await authenticate(authorization)
         await run_in_threadpool(app.state.store.revoke_others, user, token)
+        nonlocal permission_version
+        permission_version += 1
         return {"status": "revoked"}
 
     @app.post("/v1/logout")
@@ -214,13 +243,15 @@ def create_app(database_url: str | None = None) -> FastAPI:
         _, token = await authenticate(authorization)
         await run_in_threadpool(app.state.store.logout, token)
         presence.pop(token, None)
+        nonlocal permission_version
+        permission_version += 1
         return {"status": "logged_out"}
 
     @app.get("/v1/contacts")
     async def contacts(
         authorization: str | None = Header(default=None),
     ) -> list[dict[str, str]]:
-        user, token = await authenticate(authorization)
+        user, token = await authenticate(authorization, active=False)
         records = await run_in_threadpool(app.state.store.list_contacts, user)
         mark_online(user, token)
         online = {name for name, _ in presence.values()} | {
@@ -247,6 +278,8 @@ def create_app(database_url: str | None = None) -> FastAPI:
             )
         except StoreError as error:
             raise HTTPException(409, str(error)) from error
+        nonlocal permission_version
+        permission_version += 1
         return {"status": "ok"}
 
     @app.get("/v1/contacts/{peer}/certificate")
@@ -257,9 +290,9 @@ def create_app(database_url: str | None = None) -> FastAPI:
         peer = name_of(peer)
         if not await run_in_threadpool(app.state.store.allowed, user, peer):
             raise HTTPException(403, "Contact unavailable")
-        return {
-            "certificate": await run_in_threadpool(app.state.store.certificate, peer)
-        }
+        original = await run_in_threadpool(app.state.store.certificate, peer)
+        current = await run_in_threadpool(app.state.store.renewal, peer)
+        return {"certificate": original, "renewed": current or original}
 
     @app.websocket("/v1/relay/{peer}")
     async def relay(socket: WebSocket, peer: str) -> None:
@@ -272,10 +305,32 @@ def create_app(database_url: str | None = None) -> FastAPI:
         key = (user, peer)
         reverse = (peer, user)
 
-        async def permitted() -> bool:
-            return await run_in_threadpool(
-                app.state.store.authenticate, token
-            ) == user and await run_in_threadpool(app.state.store.allowed, user, peer)
+        # A single relay worker invalidates cached checks on logout or contact changes.
+        checked_version = -1
+        check_after = 0.0
+
+        async def permitted(*, active: bool = False) -> bool:
+            nonlocal checked_version, check_after
+            now = time.monotonic()
+            if now < check_after and checked_version == permission_version:
+                return True
+            # Repeat once if a contact change raced the database checks.
+            for _ in range(2):
+                version = permission_version
+                if (
+                    await run_in_threadpool(
+                        app.state.store.authenticate, token, active=active
+                    )
+                    != user
+                ):
+                    return False
+                if not await run_in_threadpool(app.state.store.allowed, user, peer):
+                    return False
+                if version == permission_version:
+                    checked_version = version
+                    check_after = now + 1
+                    return True
+            return False
 
         if (
             socket.headers.get("origin")
@@ -318,9 +373,14 @@ def create_app(database_url: str | None = None) -> FastAPI:
                 while True:
                     frame = await socket.receive()
                     if frame["type"] == "websocket.disconnect":
+                        other.interrupted = frame.get("code") not in (1000, 1001)
                         return
                     data = frame.get("bytes")
-                    if not data or len(data) > LIMIT or not await permitted():
+                    if (
+                        not data
+                        or len(data) > LIMIT
+                        or not await permitted(active=True)
+                    ):
                         return
                     if links.get(reverse) is not other:
                         return
@@ -334,7 +394,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
                         if not await permitted():
                             return
                         continue
-                    if data is None or not await permitted():
+                    if data is None or not await permitted(active=True):
                         return
                     await asyncio.wait_for(socket.send_bytes(data), 5)
 
@@ -357,7 +417,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
                     remaining.queue.get_nowait()
                 remaining.queue.put_nowait(None)
             try:
-                await socket.close()
+                await socket.close(code=1012 if link.interrupted else 1000)
             except (RuntimeError, OSError):
                 pass  # The ASGI connection may already be closed.
 

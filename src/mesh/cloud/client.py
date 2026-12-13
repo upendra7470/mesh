@@ -5,7 +5,7 @@ import hmac
 import json
 import os
 import re
-import shutil
+import socket
 import sqlite3
 import tempfile
 from contextlib import closing
@@ -15,14 +15,17 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-from websockets.exceptions import ConnectionClosed, WebSocketException
+from websockets.exceptions import (
+    ConnectionClosed,
+    ConnectionClosedError,
+    WebSocketException,
+)
 
 from mesh.chat import ChatError, host_context, terminal_line
 from mesh.cloud import transfers
-from mesh.cloud.attachments import PREFIX, decode_file, encode_file
 from mesh.cloud.history import History
+from mesh.cloud.renewal import renew_if_due, validate_renewal
 from mesh.cloud.transport import (
-    ESCAPE,
     EncryptedStream,
     escape_text,
     fingerprint,
@@ -95,6 +98,7 @@ class API:
         self.origin = server_url(origin)
         self.token = ""
         self.certificate = ""
+        self.renewed = ""
 
     def call(self, path: str, payload: dict[str, str] | None = None):
         headers = {"Content-Type": "application/json"}
@@ -130,13 +134,22 @@ class API:
                 if isinstance(detail, str)
                 else f"Cloud request failed ({error.code}).",
             ) from error
-        except (URLError, TimeoutError) as error:
+        except (URLError, TimeoutError, ConnectionError) as error:
             raise RelayUnavailable(f"Could not reach relay {self.origin}.") from error
 
     def login(self, name: str, password: str) -> None:
         result = self.call("login", {"username": name, "password": password})
         self.token = result["token"]
         self.certificate = result.get("certificate", "")
+        self.renewed = result.get("renewed", self.certificate)
+
+    def peer_certificate(self, peer: str) -> tuple[str, str]:
+        data = self.call(f"contacts/{peer}/certificate")
+        original = data["certificate"]
+        current = data.get("renewed", original)
+        if current != original:
+            validate_renewal(original, current)
+        return current, fingerprint(original)
 
     def logout(self) -> None:
         self.call("logout", {})
@@ -175,6 +188,12 @@ def account_identity(api: API, name: str) -> Path:
         except (OSError, ValueError):
             continue
         if hmac.compare_digest(actual, expected) and (directory / "key.pem").is_file():
+            renewed = renew_if_due(
+                directory, api.certificate, api.renewed or api.certificate
+            )
+            if renewed:
+                api.call("renew", {"certificate": renewed})
+                api.renewed = renewed
             return directory
     raise ChatError(
         "This device is missing the account identity. Run mesh cloud restore FILE with your encrypted backup."
@@ -219,10 +238,11 @@ async def chat(
     *,
     tui: bool = False,
     verify_code: bool = False,
+    identity_pin: str | None = None,
 ) -> None:
     # Both clients choose the same complementary TLS roles without a host command.
     server = name < peer
-    context = peer_context(directory, certificate, server=server)
+    context = peer_context(directory, certificate, server=server, local_pem=api.renewed)
     scheme, rest = api.origin.split("://", 1)
     url = ("wss" if scheme == "https" else "ws") + f"://{rest}/v1/relay/{peer}"
     try:
@@ -246,11 +266,15 @@ async def chat(
                     != "mesh-code-approved-v1"
                 ):
                     raise ChatError("The other person did not approve verification.")
-                pin(directory, peer, expected, expected)
+                verified = identity_pin or expected
+                pin(directory, peer, verified, verified)
             if tui:
                 from mesh.cloud.tui import ChatBox
 
-                await ChatBox(peer, stream).run_async()
+                box = ChatBox(peer, stream)
+                await box.run_async()
+                if box.interrupted:
+                    raise RelayUnavailable("Chatbox disconnected.")
                 return
             print(
                 f"Verified encrypted chat with {peer}. Type /quit to leave.", flush=True
@@ -264,48 +288,16 @@ async def chat(
                     print(visible(entry))
 
             storage = tempfile.TemporaryDirectory()
-            pending_path = Path(storage.name) / "verified"
-            pending: bytes | None = None
+            files = transfers.Files(
+                stream, Path(storage.name), lambda msg: print(visible(msg), flush=True)
+            )
 
             async def sending() -> None:
-                nonlocal pending
                 while line := await terminal_line():
                     message = line.rstrip("\r\n")
                     if message == "/quit":
                         return
-                    if message.startswith("/save "):
-                        if pending is None and not pending_path.exists():
-                            print("No pending attachment.")
-                            continue
-                        try:
-                            with Path(message[6:]).expanduser().open("xb") as target:
-                                if pending is None:
-                                    with pending_path.open("rb") as source:
-                                        shutil.copyfileobj(source, target)
-                                else:
-                                    target.write(pending)
-                            pending_path.unlink(missing_ok=True)
-                            pending = None
-                            print("Saved attachment.")
-                        except OSError as error:
-                            print(error)
-                        continue
-                    if message.startswith("/file "):
-                        try:
-                            await transfers.send_file(
-                                Path(message[6:]).expanduser(), stream
-                            )
-                        except (OSError, ValueError) as error:
-                            print(error)
-                        continue
-                    if message.startswith("/send "):
-                        try:
-                            await stream.send(
-                                encode_file(Path(message[6:]).expanduser())
-                            )
-                            print("Sent attachment.")
-                        except (OSError, ValueError) as error:
-                            print(error)
+                    if await files.command(message):
                         continue
                     if message:
                         if len(message.encode()) > 4096:
@@ -316,35 +308,10 @@ async def chat(
                             history.append("You", message)
 
             async def receiving() -> None:
-                nonlocal pending
                 while True:
-                    message = await stream.receive()
-                    if message.startswith(transfers.PREFIX):
-                        try:
-                            transfers.parse_header(message)
-                        except ValueError:
-                            # Older clients can send unescaped, ordinary text.
-                            message = ESCAPE + message
-                    if message.startswith(transfers.PREFIX):
-                        async with asyncio.timeout(600):
-                            filename = await transfers.receive_file(
-                                message, stream, pending_path
-                            )
-                        pending = None
-                        print(f"Verified file: {visible(filename)}. Use /save PATH.")
+                    message = await files.receive(await stream.receive())
+                    if message is None:
                         continue
-                    if message.startswith(PREFIX):
-                        try:
-                            filename, pending = decode_file(message)
-                            pending_path.unlink(missing_ok=True)
-                        except (TypeError, ValueError):
-                            pass  # Literal text from an older client.
-                        else:
-                            print(
-                                f"Latest attachment: {visible(filename)} ({len(pending)} bytes). Use /save PATH."
-                            )
-                            continue
-                    message = message.removeprefix(ESCAPE)
                     if history:
                         history.append(peer, message)
                     print(f"{peer}: {visible(message)}", flush=True)
@@ -359,8 +326,12 @@ async def chat(
                     task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
                 storage.cleanup()
+    except ConnectionClosedError as error:
+        raise RelayUnavailable("Relay disconnected.") from error
     except ConnectionClosed:
         print("Cloud chat disconnected.", flush=True)
+    except (ConnectionError, TimeoutError, socket.gaierror) as error:
+        raise RelayUnavailable("Relay connection interrupted.") from error
     except (WebSocketException, OSError, ValueError) as error:
         raise ChatError(
             "Cloud chat failed. Check connectivity, contact approval, and peer identity."

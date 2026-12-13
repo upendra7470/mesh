@@ -94,6 +94,19 @@ temporary relay address stops working, `mesh start` lets you enter the current
 address from your host. Check the new address before entering your password again.
 Mesh saves it only after sign-in and identity verification.
 
+### Chat and file shortcuts
+
+| Action | Command |
+| --- | --- |
+| Use only nearby routes, without relay or Tailscale discovery | `mesh start --offline` |
+| Open a chatbox from the contact list | `/box USERNAME` |
+| Send a small attachment in either online view | `/send PATH` |
+| Transfer a file up to 64 MiB | `/file PATH` |
+| Save the most recent file to a new path | `/save PATH` |
+
+After a network interruption, compare the fresh code on both screens. Resend any interrupted transfer.
+Online sessions expire after 15 minutes of inactivity or 12 hours total. Certificates renew automatically on sign-in with the same identity key.
+
 ### Account setup and recovery
 
 - If the relay requires a longer password, `mesh start` offers to upgrade it for both local and online sign-in. Press Enter to keep the local password and continue nearby.
