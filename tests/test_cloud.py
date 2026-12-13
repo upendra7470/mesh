@@ -440,3 +440,11 @@ def test_revoke_other_sessions(cloud_url: str, tmp_path: Path) -> None:
     with pytest.raises(ChatError):
         first.call("contacts")
     assert second.call("contacts") == []
+
+
+def test_doctor_checks_relay_without_registration(cloud_url, monkeypatch, capsys):
+    from mesh.cli import main
+
+    monkeypatch.setenv("MESH_CLOUD_URL", cloud_url)
+    assert main(["doctor"]) == 0
+    assert "Relay ready." in capsys.readouterr().out
