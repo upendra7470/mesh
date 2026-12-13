@@ -88,7 +88,9 @@ def start_chat(lan: bool, local: bool, offline: bool = False) -> None:
                 try:
                     connect_account(api, username, password, can_register=local_login)
                 except RelayUnavailable as error:
-                    if not sys.stdin.isatty():
+                    from mesh.cloud.cli import DEFAULT_RELAY
+
+                    if api.origin == DEFAULT_RELAY or not sys.stdin.isatty():
                         raise
                     print(error)
                     address = input(
@@ -148,6 +150,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--version", action="version", version="%(prog)s " + version("mesh-lan")
     )
     commands = parser.add_subparsers(dest="command", metavar="COMMAND")
+    commands.add_parser("doctor", help="Check installation and relay readiness.")
+    commands.add_parser("logout", help="Sign out all online sessions for your account.")
     commands.add_parser("update", help="Install the latest Mesh from GitHub with uv.")
     start = commands.add_parser("start", help="Sign in and find someone to chat with.")
     location = start.add_mutually_exclusive_group()
@@ -230,6 +234,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
+    if args.command == "logout":
+        args = parser.parse_args(["cloud", "logout-others"])
     if args.command is None:
         args = parser.parse_args(["start"])
     if args.command == "cloud" and args.action is None:
@@ -238,6 +244,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         match args.command:
+            case "doctor":
+                from mesh.doctor import diagnose
+
+                return diagnose()
             case "update":
                 uv = shutil.which("uv")
                 if not uv:
