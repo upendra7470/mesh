@@ -1,0 +1,53 @@
+name: Mesh release builds
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: '3.12'
+      - run: uv sync --locked --dev
+      - run: uv run pytest
+      - run: uv run --with pyinstaller==6.16.0 pyinstaller --onefile --name mesh --copy-metadata mesh-lan --collect-all textual --collect-all zeroconf --collect-all websockets src/mesh/__main__.py
+      - shell: bash
+        run: |
+          set -eu
+          binary=dist/mesh
+          if [[ "$RUNNER_OS" == Windows ]]; then binary=dist/mesh.exe; fi
+          version=$("$binary" --version)
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "v${version#mesh }" = "$GITHUB_REF_NAME"
+          fi
+          "$binary" --help
+          mv "$binary" "dist/mesh-$RUNNER_OS-$RUNNER_ARCH${binary#dist/mesh}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mesh-${{ runner.os }}
+          path: dist/mesh-*
+          if-no-files-found: error
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: binaries
+      - run: gh release create "$GITHUB_REF_NAME" binaries/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --draft
+        env:
+          GH_TOKEN: ${{ github.token }}

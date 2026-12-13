@@ -24,7 +24,7 @@ def cli(
 
 def test_help_and_version(tmp_path: Path) -> None:
     assert "start" in cli(tmp_path, "--help").stdout
-    assert "mesh 0.9.0" in cli(tmp_path, "--version").stdout
+    assert "mesh 1.0.0rc1" in cli(tmp_path, "--version").stdout
 
 
 def test_start_preserves_id_across_processes(tmp_path: Path) -> None:
