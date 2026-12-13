@@ -3,7 +3,6 @@
 import argparse
 import asyncio
 import importlib.util
-import os
 import shutil
 import sqlite3
 import subprocess
@@ -43,7 +42,13 @@ def register_account() -> None:
     if password != read_password("Confirm password: "):
         raise AccountError("Passwords do not match.")
     accounts.register(username, password)
-    print("Account created. Run mesh start to sign in.")
+    if len(password) < 12:
+        print(
+            "Local account created. The default relay requires 12–128 characters. "
+            "Run mesh start to upgrade your password or mesh start --offline for local chat."
+        )
+    else:
+        print("Account created. Run mesh start to sign in.")
 
 
 def sign_in(accounts: Accounts) -> str:
@@ -52,18 +57,14 @@ def sign_in(accounts: Accounts) -> str:
 
 def start_chat(lan: bool, local: bool, offline: bool = False) -> None:
     accounts = Accounts(config_dir())
-    if (
-        lan
-        or local
-        or offline
-        or not (
-            os.getenv("MESH_CLOUD_URL")
-            or (config_dir() / "cloud-server").is_file()
-            or importlib.util.find_spec("websockets") is not None
-        )
-    ):
+    if lan or local or offline:
         username = sign_in(accounts)
     else:
+        from mesh.cloud.cli import DEFAULT_RELAY, configured_api
+
+        api = configured_api()
+        if api.origin != DEFAULT_RELAY:
+            print(f"Signing in through {api.origin}")
         username, password = read_credentials()
         local_login = False
         if accounts.exists(username):
@@ -74,22 +75,38 @@ def start_chat(lan: bool, local: bool, offline: bool = False) -> None:
             from mesh.cloud.cli import (
                 account_identity,
                 cloud_lobby,
-                configured_api,
                 connect_account,
                 save_relay,
             )
-            from mesh.cloud.client import RelayUnavailable
+            from mesh.cloud.client import RelayResponseError, RelayUnavailable
 
-            api = configured_api()
-            if api is None:
-                raise ChatError("No relay address was configured.")
             changed_address = False
             try:
                 try:
                     connect_account(api, username, password, can_register=local_login)
-                except RelayUnavailable as error:
-                    from mesh.cloud.cli import DEFAULT_RELAY
+                except RelayResponseError as error:
+                    if not (
+                        local_login
+                        and error.status == 422
+                        and str(error).startswith("Use a nonblank cloud password")
+                        and sys.stdin.isatty()
+                    ):
+                        raise
+                    print(error)
+                    new = read_password(
+                        f"New password for this device and {api.origin} (Enter for nearby only): "
+                    )
+                    if not new:
+                        raise
+                    if new != read_password("Confirm new password: "):
+                        raise AccountError("Passwords do not match.")
+                    from mesh.cloud.cli import register_on_relay
 
+                    register_on_relay(api, username, new)
+                    accounts.change_password(username, password, new)
+                    print("Password updated. Use the new password next time.")
+                    api.login(username, new)
+                except RelayUnavailable as error:
                     if api.origin == DEFAULT_RELAY or not sys.stdin.isatty():
                         raise
                     print(error)
@@ -98,10 +115,15 @@ def start_chat(lan: bool, local: bool, offline: bool = False) -> None:
                     ).strip()
                     if not address:
                         raise
-                    replacement = configured_api(address)
-                    assert replacement is not None
-                    api = replacement
-                    connect_account(api, username, password, can_register=local_login)
+                    api = configured_api(address)
+                    password = read_password(
+                        f"Sign in to {api.origin} as {username} (Enter to cancel): "
+                    )
+                    if not password:
+                        raise
+                    if local_login:
+                        accounts.authenticate(username, password)
+                    connect_account(api, username, password, can_register=False)
                     changed_address = True
                 account_identity(api, username)
                 if changed_address:
@@ -188,6 +210,11 @@ def build_parser() -> argparse.ArgumentParser:
     commands_cloud.add_parser(
         "logout-others", help="Revoke other sessions for this account."
     )
+    for action in ("backup", "restore"):
+        recovery = commands_cloud.add_parser(
+            action, help=f"{action.title()} an encrypted identity backup."
+        )
+        recovery.add_argument("file", metavar="FILE")
     commands_cloud.add_parser("start", help="Sign in and choose a contact.")
     commands_cloud.add_parser("register", help="Create a separate cloud account.")
     commands_cloud.add_parser(

@@ -11,7 +11,7 @@ from websockets.exceptions import ConnectionClosed
 
 from mesh.chat import ChatError
 from mesh.cloud.client import visible
-from mesh.cloud.transport import MAX_TEXT
+from mesh.cloud.transport import ESCAPE, MAX_TEXT, escape_text
 
 
 class ChatStream(Protocol):
@@ -64,7 +64,9 @@ class ChatBox(App[None]):
     async def read_messages(self) -> None:
         try:
             while True:
-                self.show_message(self.peer, await self.stream.receive())
+                self.show_message(
+                    self.peer, (await self.stream.receive()).removeprefix(ESCAPE)
+                )
         except (ConnectionClosed, ChatError, OSError, ValueError):
             self.disconnected()
 
@@ -81,7 +83,7 @@ class ChatBox(App[None]):
             )
             return
         try:
-            await self.stream.send(message)
+            await self.stream.send(escape_text(message))
         except (ConnectionClosed, ChatError, OSError):
             self.disconnected()
             return

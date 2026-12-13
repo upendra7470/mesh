@@ -4,6 +4,7 @@ import asyncio
 import os
 from argparse import Namespace
 from contextlib import contextmanager, suppress
+from pathlib import Path
 
 from mesh.chat import ChatError, terminal_line
 from mesh.cli import read_password
@@ -95,6 +96,24 @@ def run_cloud(args: Namespace) -> None:
         return
 
     with signed_in(api, name, password):
+        if args.action in {"backup", "restore"}:
+            from mesh.cloud.recovery import backup, restore
+
+            path = Path(args.file).expanduser()
+            secret = read_password("Backup passphrase: ")
+            if args.action == "backup":
+                if secret != read_password("Confirm backup passphrase: "):
+                    raise ChatError("Backup passphrases do not match.")
+                backup(api, name, path, secret)
+                print(
+                    "Encrypted identity backup saved. Keep the passphrase separately."
+                )
+            else:
+                restore(api, name, path, secret)
+                print(
+                    "Identity restored. Run mesh start and verify your contacts again."
+                )
+            return
         if args.action == "start":
             asyncio.run(cloud_lobby(api, name))
             return

@@ -42,8 +42,7 @@ Accepted contacts show when a contact is signed in and active in Mesh.
 To cancel a request or remove a contact, use `mesh cloud remove USER`.
 Use `mesh cloud block USER` and `mesh cloud unblock USER` to control access.
 
-Install the cloud client from the checked-out branch or commit with
-`uv tool install ".[cloud]"`. The server uses `uv tool install ".[server]"`.
+Install both commands from a checkout with `uv tool install .`. The legacy extras remain supported.
 
 ## Choose a cloud password minimum
 
@@ -104,12 +103,12 @@ assigned port. Check the platform's WebSocket support and idle limits.
   TLS connection before saving the peer certificate fingerprint. Previously
   saved fingerprints still protect against unexpected identity changes.
 - Local private keys are files under the user's Mesh directory. This preview
-  relies on local filesystem access controls. It has no OS keychain integration,
-  multi-device identity transfer, or key rotation. Certificates expire after
+  relies on local filesystem access controls. It has no OS keychain integration
+  or automatic key rotation. Use [encrypted identity backups](../README.md#account-setup-and-recovery) to move devices. Certificates expire after
   one year. Store backups safely. A compromised endpoint or a peer who accepts
   a code without comparing it with the intended peer is outside the threat model.
 - Messages are ordered within one TLS session. The inner stream uses a 4-byte
-  big-endian length and 1–4,096 UTF-8 bytes per message. The relay is live-only
+  big-endian length and 1–4,096 UTF-8 bytes per message. A leading escape byte protects literal file-control prefixes. Update both peers for this feature. The relay is live-only
   and holds bounded buffers in memory. It does not persist or read chat text.
 
 ## Limits and verification

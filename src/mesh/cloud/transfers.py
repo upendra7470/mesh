@@ -38,13 +38,18 @@ async def send_file(path: Path, stream: Stream) -> None:
         await stream.send(PREFIX + digest.hexdigest())
 
 
-async def receive_file(header: str, stream: Stream, target: Path) -> str:
+def parse_header(header: str) -> tuple[str, int]:
     fields = json.loads(header.removeprefix(PREFIX))
     if not isinstance(fields, list) or len(fields) != 2:
         raise ValueError("Invalid transfer header.")
     name, size = fields
     if not isinstance(name, str) or type(size) is not int or not 0 < size <= LIMIT:
         raise ValueError("Invalid transfer metadata.")
+    return name, size
+
+
+async def receive_file(header: str, stream: Stream, target: Path) -> str:
+    name, size = parse_header(header)
     digest = hashlib.sha256()
     received = 0
     temporary = None
