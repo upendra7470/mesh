@@ -7,11 +7,13 @@ import re
 import secrets
 import ssl
 import sys
+from concurrent.futures import Future
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
+from typing import TextIO
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
@@ -88,29 +90,28 @@ async def send_line(writer: asyncio.StreamWriter, value: bytes) -> None:
     await asyncio.wait_for(writer.drain(), HANDSHAKE_TIMEOUT)
 
 
+# A cancelled prompt must leave its outstanding read for the next prompt.
+_pending_read: tuple[TextIO, Future[str]] | None = None
+
+
+def _read_line(source: TextIO, result: Future[str]) -> None:
+    try:
+        result.set_result(source.readline())
+    except (OSError, ValueError):
+        result.set_result("")
+
+
 async def terminal_line() -> str:
-    """Wait for keyboard input while the event loop can still receive messages."""
-    loop = asyncio.get_running_loop()
-    result: asyncio.Future[str] = loop.create_future()
-
-    def finish(line: str) -> None:
-        if not result.done():
-            result.set_result(line)
-
-    def read() -> None:
-        try:
-            line = sys.stdin.readline()
-        except OSError:
-            line = ""
-        try:
-            loop.call_soon_threadsafe(finish, line)
-        except RuntimeError:
-            pass  # The peer disconnected and the loop closed during input.
-
-    # stdin blocks in a regular terminal. A daemon thread lets the process exit
-    # even when the peer disconnects while the user is still typing.
-    Thread(target=read, daemon=True).start()
-    return await result
+    """Reuse the single blocking stdin read when a chat returns to the lobby."""
+    global _pending_read
+    if _pending_read is None or _pending_read[0] is not sys.stdin:
+        result: Future[str] = Future()
+        _pending_read = (sys.stdin, result)
+        Thread(target=_read_line, args=_pending_read, daemon=True).start()
+    _, result = _pending_read
+    line = await asyncio.shield(asyncio.wrap_future(result))
+    _pending_read = None
+    return line
 
 
 async def close(writer: asyncio.StreamWriter) -> None:

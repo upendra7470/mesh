@@ -21,7 +21,14 @@ from mesh.chat import ChatError, host_context, terminal_line
 from mesh.cloud import transfers
 from mesh.cloud.attachments import PREFIX, decode_file, encode_file
 from mesh.cloud.history import History
-from mesh.cloud.transport import EncryptedStream, fingerprint, open_relay, peer_context
+from mesh.cloud.transport import (
+    ESCAPE,
+    EncryptedStream,
+    escape_text,
+    fingerprint,
+    open_relay,
+    peer_context,
+)
 from mesh.config import config_dir
 
 NAME = re.compile(r"[a-z0-9_-]{1,32}", re.ASCII)
@@ -44,6 +51,8 @@ def normalize(raw: str) -> str:
 
 
 def server_url(raw: str) -> str:
+    if not raw.isascii() or not raw.isprintable() or " " in raw:
+        raise ChatError("Use a printable server origin without spaces.")
     parsed = urlsplit(raw)
     if (
         parsed.username is not None
@@ -134,8 +143,14 @@ class API:
         self.token = ""
 
 
+def identity_path(origin: str, name: str) -> Path:
+    return (
+        config_dir() / "cloud" / sha256(origin.encode()).hexdigest() / normalize(name)
+    )
+
+
 def identity(origin: str, name: str, *, create: bool = False) -> Path:
-    root = config_dir() / "cloud" / sha256(origin.encode()).hexdigest() / name
+    root = identity_path(origin, name)
     if create:
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         if not (root / "cert.pem").exists():
@@ -143,7 +158,7 @@ def identity(origin: str, name: str, *, create: bool = False) -> Path:
             (root / "key.pem").chmod(0o600)
     if not (root / "cert.pem").is_file() or not (root / "key.pem").is_file():
         raise ChatError(
-            "This device is missing the account identity. Use the original device."
+            "This device is missing the account identity. Run mesh cloud restore FILE with your encrypted backup."
         )
     return root
 
@@ -162,7 +177,7 @@ def account_identity(api: API, name: str) -> Path:
         if hmac.compare_digest(actual, expected) and (directory / "key.pem").is_file():
             return directory
     raise ChatError(
-        "This device is missing the account identity. Use the original device."
+        "This device is missing the account identity. Run mesh cloud restore FILE with your encrypted backup."
     )
 
 
@@ -296,7 +311,7 @@ async def chat(
                         if len(message.encode()) > 4096:
                             print("Message exceeds 4,096 UTF-8 bytes.", flush=True)
                             continue
-                        await stream.send(message)
+                        await stream.send(escape_text(message))
                         if history:
                             history.append("You", message)
 
@@ -304,6 +319,12 @@ async def chat(
                 nonlocal pending
                 while True:
                     message = await stream.receive()
+                    if message.startswith(transfers.PREFIX):
+                        try:
+                            transfers.parse_header(message)
+                        except ValueError:
+                            # Older clients can send unescaped, ordinary text.
+                            message = ESCAPE + message
                     if message.startswith(transfers.PREFIX):
                         async with asyncio.timeout(600):
                             filename = await transfers.receive_file(
@@ -317,12 +338,13 @@ async def chat(
                             filename, pending = decode_file(message)
                             pending_path.unlink(missing_ok=True)
                         except (TypeError, ValueError):
-                            print("Invalid attachment.")
+                            pass  # Literal text from an older client.
+                        else:
+                            print(
+                                f"Latest attachment: {visible(filename)} ({len(pending)} bytes). Use /save PATH."
+                            )
                             continue
-                        print(
-                            f"Latest attachment: {visible(filename)} ({len(pending)} bytes). Use /save PATH."
-                        )
-                        continue
+                    message = message.removeprefix(ESCAPE)
                     if history:
                         history.append(peer, message)
                     print(f"{peer}: {visible(message)}", flush=True)

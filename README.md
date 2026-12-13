@@ -36,19 +36,19 @@ Skip any tool you already have. Close the terminal and open a new one after inst
 ### 2. Install or update Mesh
 
 ```sh
-uv tool install --reinstall --python 3.12 "mesh-lan[cloud] @ git+https://github.com/upendra7470/mesh.git@main"
+uv tool install --reinstall --python 3.12 "mesh-lan @ git+https://github.com/upendra7470/mesh.git@main"
 uv tool update-shell
 ```
 
 Open a new terminal and run `mesh --version`.
 
-If you received a wheel instead, run `uv tool install --reinstall ./mesh_lan-0.9.0-py3-none-any.whl` from the download folder, using the actual filename. Wheel installation does not require Git. Dependency downloads may need internet access.
+If you received a wheel instead, run `uv tool install --reinstall ./mesh_lan-1.0.0rc1-py3-none-any.whl` from the download folder, using the actual filename. Wheel installation does not require Git. Dependency downloads may need internet access.
 
 ### 3. Start a chat
 
 **On both computers**
 
-1. Run `mesh register` once and choose a password of 1–128 characters.
+1. Run `mesh register` once. Choose 12–128 characters for the default relay. Shorter nonblank passwords work locally.
 2. Run `mesh start`, sign in, and pick the other username. Press Enter to refresh the list.
 3. Compare the eight-digit codes through a trusted channel. If they match, both type `y` and chat.
 
@@ -68,7 +68,7 @@ using mesh cloud config. Use the same
 ### Install the cloud client on both computers
 
 ```sh
-uv tool install --reinstall --python 3.12 "mesh-lan[cloud] @ git+https://github.com/upendra7470/mesh.git@main"
+uv tool install --reinstall --python 3.12 "mesh-lan @ git+https://github.com/upendra7470/mesh.git@main"
 uv tool update-shell
 ```
 
@@ -91,7 +91,18 @@ Mesh looks for nearby users if the relay is unavailable and your credentials wor
 on this device. Type `/nearby` in the contacts screen to switch to nearby chat.
 An existing relay username with a different password is kept separate. If a
 temporary relay address stops working, `mesh start` lets you enter the current
-address from your host. Mesh saves it after sign-in succeeds.
+address from your host. Check the new address before entering your password again.
+Mesh saves it only after sign-in and identity verification.
+
+### Account setup and recovery
+
+- If the relay requires a longer password, `mesh start` offers to upgrade it for both local and online sign-in. Press Enter to keep the local password and continue nearby.
+- After your first online sign-in, run `mesh cloud backup identity.mesh`. Choose a separate backup passphrase of 12–128 characters. Keep the encrypted file somewhere safe off the device.
+- On a clean device using the same relay, run `mesh cloud restore identity.mesh`. Enter your account password and backup passphrase, then run `mesh start`. Verify contacts again. If a device was lost, use `mesh logout` to revoke online sessions.
+
+Recovery requires a backup made before losing the original device. It restores the identity key only. It does not restore chat history, saved contact fingerprints or a forgotten password. A stolen private key still requires separate remediation.
+
+Both `mesh` and `mesh-cloud` are installed by default. Only relay operators need to run `mesh-cloud`.
 
 ### Host a relay
 

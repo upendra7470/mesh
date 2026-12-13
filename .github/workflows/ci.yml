@@ -24,3 +24,7 @@ jobs:
       - run: uv run pyright
       - run: uv run pytest
       - run: uv build
+      - name: Check the installed wheel without development dependencies
+        shell: bash
+        run: |
+          uv run --isolated --no-project --with dist/*.whl python -c "from mesh.cloud.server import create_app; from mesh.cloud.tui import ChatBox; create_app()"

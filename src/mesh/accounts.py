@@ -45,8 +45,8 @@ class Accounts:
             raise AccountError(
                 "Use 1–32 letters, numbers, underscores, or hyphens for the username."
             )
-        if not 1 <= len(password) <= 128:
-            raise AccountError("Use a password between 1 and 128 characters.")
+        if not password.strip() or len(password) > 128:
+            raise AccountError("Use a nonblank password between 1 and 128 characters.")
         # A separate random salt gives identical passwords different stored digests.
         salt = secrets.token_bytes(16)
         try:
@@ -59,6 +59,19 @@ class Accounts:
             raise AccountError(
                 "That username already exists on this computer."
             ) from error
+
+    def change_password(self, username: str, current: str, new: str) -> None:
+        """Only replace the local password after the relay accepted the change."""
+        if not new.strip() or len(new) > 128:
+            raise AccountError("Use a nonblank password between 1 and 128 characters.")
+        with self.database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self.authenticate(username, current)
+            salt = secrets.token_bytes(16)
+            db.execute(
+                "UPDATE accounts SET salt=?, digest=? WHERE username=?",
+                (salt, password_digest(new, salt), username.lower()),
+            )
 
     def exists(self, username: str) -> bool:
         with self.database() as db:

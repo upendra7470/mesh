@@ -356,7 +356,13 @@ def test_start_recovers_when_relay_address_changes(
     answers = iter(["sai", cloud_url])
     monkeypatch.setattr("builtins.input", lambda _: next(answers))
     monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
-    monkeypatch.setattr(cli, "read_password", lambda _: password)
+    prompts = []
+
+    def enter_secret(prompt):
+        prompts.append(prompt)
+        return password
+
+    monkeypatch.setattr(cli, "read_password", enter_secret)
     connect = cloud_cli.connect_account
 
     def connect_with_outage(
@@ -364,6 +370,8 @@ def test_start_recovers_when_relay_address_changes(
     ) -> None:
         if api.origin == previous:
             raise RelayUnavailable("Previous address is unavailable.")
+        assert not can_register
+        assert len(prompts) == 2 and cloud_url in prompts[-1]
         connect(api, name, secret, can_register=can_register)
 
     calls: list[str] = []
@@ -448,3 +456,113 @@ def test_doctor_checks_relay_without_registration(cloud_url, monkeypatch, capsys
     monkeypatch.setenv("MESH_CLOUD_URL", cloud_url)
     assert main(["doctor"]) == 0
     assert "Relay ready." in capsys.readouterr().out
+
+
+def test_short_local_password_can_upgrade_at_first_sign_in(
+    cloud_url, tmp_path, monkeypatch
+):
+    from mesh import cli
+    from mesh.cloud import cli as cloud_cli
+
+    monkeypatch.setenv("MESH_HOME", str(tmp_path))
+    monkeypatch.setenv("MESH_CLOUD_URL", cloud_url)
+    monkeypatch.setattr("builtins.input", lambda _: "sai")
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
+    passwords = iter(["x", "x", "x", "new-test-password", "new-test-password"])
+    monkeypatch.setattr(cli, "read_password", lambda _: next(passwords))
+
+    async def lobby(api, name, *, nearby):
+        assert api.token and nearby
+        return False
+
+    monkeypatch.setattr(cloud_cli, "cloud_lobby", lobby)
+    assert cli.main(["register"]) == 0
+    assert cli.main(["start"]) == 0
+    assert cli.Accounts(tmp_path).authenticate("sai", "new-test-password") == "sai"
+    api = API(cloud_url)
+    api.login("sai", "new-test-password")
+    api.logout()
+
+
+def test_backup_restore_across_devices(cloud_url, tmp_path, monkeypatch):
+    from mesh import cli
+    from mesh.cloud import cli as cloud_cli
+    from mesh.cloud.client import identity_path
+    from mesh.cloud.recovery import restore
+
+    first, second = tmp_path / "first", tmp_path / "second"
+    monkeypatch.setenv("MESH_CLOUD_URL", cloud_url)
+    monkeypatch.setenv("MESH_HOME", str(first))
+    password = "account-password"
+    secret = "separate-backup-passphrase"
+    api = API(cloud_url)
+    cloud_cli.register_on_relay(api, "alice", password)
+    key = (identity_path(cloud_url, "alice") / "key.pem").read_bytes()
+    path = tmp_path / "backup.mesh"
+    monkeypatch.setattr("builtins.input", lambda _: "alice")
+    prompts = iter([password, secret, secret, password, secret])
+    monkeypatch.setattr(cloud_cli, "read_password", lambda _: next(prompts))
+    assert cli.main(["cloud", "backup", str(path)]) == 0
+    data = path.read_bytes()
+    assert key not in data and password.encode() not in data
+
+    monkeypatch.setenv("MESH_HOME", str(second))
+    api.login("alice", password)
+    target = identity_path(cloud_url, "alice")
+    with pytest.raises(ChatError):
+        restore(api, "alice", path, "wrong passphrase")
+    with pytest.raises(ChatError):
+        restore(api, "bob", path, secret)
+    path.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+    with pytest.raises(ChatError):
+        restore(api, "alice", path, secret)
+    assert not target.exists()
+    path.write_bytes(data)
+    assert cli.main(["cloud", "restore", str(path)]) == 0
+    assert (target / "key.pem").read_bytes() == key
+    with pytest.raises(ChatError, match="already exists"):
+        restore(api, "alice", path, secret)
+    api.logout()
+
+
+def test_reserved_messages_survive_real_relay(cloud_url, tmp_path, monkeypatch, capsys):
+    from mesh.cloud import client
+
+    alice, ac = create_account(cloud_url, tmp_path / "alice", "alice")
+    bob, bc = create_account(cloud_url, tmp_path / "bob", "bob")
+    alice.call("contacts/bob", {"action": "request"})
+    bob.call("contacts/alice", {"action": "accept"})
+    messages = [
+        "mesh-transfer-v1:hello",
+        'mesh-transfer-v1:["name",3]',
+        'mesh-attachment-v1:["file","YQ=="]',
+        "mesh-transfer-v1:".ljust(4096, "x"),
+        "still chatting",
+    ]
+
+    async def exchange():
+        inputs: asyncio.Queue[str] = asyncio.Queue()
+        for message in messages:
+            inputs.put_nowait(message)
+        monkeypatch.setattr(client, "terminal_line", inputs.get)
+        original = client.visible
+        received = []
+
+        def observe(text):
+            received.append(text)
+            if len(received) == len(messages):
+                inputs.put_nowait("/quit")
+            return original(text)
+
+        monkeypatch.setattr(client, "visible", observe)
+        async with asyncio.timeout(15):
+            await asyncio.gather(
+                client.chat(
+                    alice, "alice", "bob", tmp_path / "alice", bc, fingerprint(bc)
+                ),
+                client.chat(bob, "bob", "alice", tmp_path / "bob", ac, fingerprint(ac)),
+            )
+        assert received == messages
+
+    asyncio.run(exchange())
+    assert "still chatting" in capsys.readouterr().out

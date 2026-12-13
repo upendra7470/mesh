@@ -352,28 +352,21 @@ name = "mesh-lan"
 version = "1.0.0rc1"
 source = { editable = "." }
 dependencies = [
-    { name = "cryptography" },
-    { name = "ifaddr" },
-    { name = "zeroconf" },
-]
-
-[package.optional-dependencies]
-cloud = [
-    { name = "textual" },
-    { name = "websockets" },
-]
-server = [
     { name = "argon2-cffi" },
+    { name = "cryptography" },
     { name = "fastapi" },
+    { name = "ifaddr" },
     { name = "psycopg", extra = ["binary"] },
     { name = "sqlalchemy" },
+    { name = "textual" },
     { name = "uvicorn" },
     { name = "websockets" },
+    { name = "zeroconf" },
 ]
 
 [package.dev-dependencies]
 dev = [
-    { name = "mesh-lan", extra = ["cloud", "server"] },
+    { name = "mesh-lan" },
     { name = "pyright" },
     { name = "pytest" },
     { name = "ruff" },
@@ -381,16 +374,15 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "argon2-cffi", marker = "extra == 'server'", specifier = ">=23,<26" },
+    { name = "argon2-cffi", specifier = ">=23,<26" },
     { name = "cryptography", specifier = ">=44,<50" },
-    { name = "fastapi", marker = "extra == 'server'", specifier = ">=0.115,<1" },
+    { name = "fastapi", specifier = ">=0.115,<1" },
     { name = "ifaddr", specifier = ">=0.2,<1" },
-    { name = "psycopg", extras = ["binary"], marker = "extra == 'server'", specifier = ">=3.2,<4" },
-    { name = "sqlalchemy", marker = "extra == 'server'", specifier = ">=2,<3" },
-    { name = "textual", marker = "extra == 'cloud'", specifier = ">=3,<10" },
-    { name = "uvicorn", marker = "extra == 'server'", specifier = ">=0.34,<1" },
-    { name = "websockets", marker = "extra == 'cloud'", specifier = ">=15,<17" },
-    { name = "websockets", marker = "extra == 'server'", specifier = ">=15,<17" },
+    { name = "psycopg", extras = ["binary"], specifier = ">=3.2,<4" },
+    { name = "sqlalchemy", specifier = ">=2,<3" },
+    { name = "textual", specifier = ">=3,<10" },
+    { name = "uvicorn", specifier = ">=0.34,<1" },
+    { name = "websockets", specifier = ">=15,<17" },
     { name = "zeroconf", specifier = ">=0.147,<1" },
 ]
 provides-extras = ["cloud", "server"]

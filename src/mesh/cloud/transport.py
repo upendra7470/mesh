@@ -13,6 +13,14 @@ from mesh.chat import ChatError
 
 FRAME = struct.Struct("!I")
 MAX_TEXT = 4096
+ESCAPE = "\x00"
+
+
+def escape_text(text: str) -> str:
+    """Distinguish literal chat text from attachment and transfer frames."""
+    if text.startswith((ESCAPE, "mesh-transfer-v1:", "mesh-attachment-v1:")):
+        return ESCAPE + text
+    return text
 
 
 def fingerprint(pem: str) -> str:
@@ -86,7 +94,7 @@ class EncryptedStream:
 
     async def send(self, text: str) -> None:
         data = text.encode()
-        if not 0 < len(data) <= MAX_TEXT:
+        if not 0 < len(data) <= MAX_TEXT + int(text.startswith(ESCAPE)):
             raise ChatError("Messages must contain 1–4,096 UTF-8 bytes.")
         async with self.writing, asyncio.timeout(10):
             self.tls.write(FRAME.pack(len(data)) + data)
@@ -94,9 +102,12 @@ class EncryptedStream:
 
     async def receive(self) -> str:
         size = FRAME.unpack(await self.read_exactly(FRAME.size))[0]
-        if not 0 < size <= MAX_TEXT:
+        if not 0 < size <= MAX_TEXT + 1:
             raise ChatError("Invalid encrypted message length.")
-        return (await self.read_exactly(size)).decode()
+        text = (await self.read_exactly(size)).decode()
+        if size > MAX_TEXT and not text.startswith(ESCAPE):
+            raise ChatError("Invalid encrypted message length.")
+        return text
 
     async def read_exactly(self, size: int) -> bytes:
         while len(self.buffer) < size:

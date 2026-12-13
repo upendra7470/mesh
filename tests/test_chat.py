@@ -183,3 +183,32 @@ def test_offline_chat_with_separate_account_stores(tmp_path: Path) -> None:
                 assert await asyncio.wait_for(guest.wait(), 8) == 0
 
     asyncio.run(run())
+
+
+def test_interrupted_prompt_hands_input_to_next_prompt(monkeypatch):
+    import queue
+    import threading
+
+    from mesh.chat import terminal_line
+
+    lines = queue.Queue()
+    started = threading.Event()
+
+    class Input:
+        def readline(self):
+            started.set()
+            return lines.get(timeout=5)
+
+    monkeypatch.setattr("sys.stdin", Input())
+
+    async def check():
+        prompt = asyncio.create_task(terminal_line())
+        assert await asyncio.to_thread(started.wait, 2)
+        prompt.cancel()
+        await asyncio.gather(prompt, return_exceptions=True)
+        lines.put("first\n")
+        lines.put("second\n")
+        assert await asyncio.wait_for(terminal_line(), 2) == "first\n"
+        assert await asyncio.wait_for(terminal_line(), 2) == "second\n"
+
+    asyncio.run(check())
