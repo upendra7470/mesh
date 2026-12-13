@@ -62,3 +62,21 @@ def test_dial_falls_back_when_preferred_certificate_no_longer_matches(
             assert stale.done()
 
     asyncio.run(run())
+
+
+def test_offline_never_reads_tailnet(tmp_path, monkeypatch):
+    from mesh import hybrid
+    from mesh.accounts import Accounts
+
+    monkeypatch.setattr(hybrid, "local_addresses", lambda: [bytes([100, 64, 1, 1])])
+    monkeypatch.setattr(
+        hybrid, "read_tailnet", lambda: pytest.fail("attempted Tailscale")
+    )
+    calls = []
+
+    async def local(accounts, username):
+        calls.append(username)
+
+    monkeypatch.setattr(hybrid, "local_lobby", local)
+    asyncio.run(hybrid.hybrid_lobby(Accounts(tmp_path), "alice", offline=True))
+    assert calls == ["alice"]

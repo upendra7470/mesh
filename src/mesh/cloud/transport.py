@@ -4,6 +4,7 @@ import asyncio
 import hmac
 import ssl
 import struct
+import tempfile
 from hashlib import sha256
 from pathlib import Path
 
@@ -27,7 +28,9 @@ def fingerprint(pem: str) -> str:
     return sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
 
 
-def peer_context(directory: Path, peer_pem: str, *, server: bool) -> ssl.SSLContext:
+def peer_context(
+    directory: Path, peer_pem: str, *, server: bool, local_pem: str = ""
+) -> ssl.SSLContext:
     context = ssl.SSLContext(
         ssl.PROTOCOL_TLS_SERVER if server else ssl.PROTOCOL_TLS_CLIENT
     )
@@ -37,7 +40,13 @@ def peer_context(directory: Path, peer_pem: str, *, server: bool) -> ssl.SSLCont
     )
     context.verify_mode = ssl.CERT_REQUIRED
     context.load_verify_locations(cadata=peer_pem)
-    context.load_cert_chain(directory / "cert.pem", directory / "key.pem")
+    if local_pem:
+        with tempfile.TemporaryDirectory() as temp:
+            leaf = Path(temp) / "current.pem"
+            leaf.write_text(local_pem, encoding="ascii")
+            context.load_cert_chain(leaf, directory / "key.pem")
+    else:
+        context.load_cert_chain(directory / "cert.pem", directory / "key.pem")
     if server:
         context.num_tickets = 0
     return context

@@ -104,27 +104,34 @@ assigned port. Check the platform's WebSocket support and idle limits.
   saved fingerprints still protect against unexpected identity changes.
 - Local private keys are files under the user's Mesh directory. This preview
   relies on local filesystem access controls. It has no OS keychain integration
-  or automatic key rotation. Use [encrypted identity backups](../README.md#account-setup-and-recovery) to move devices. Certificates expire after
-  one year. Store backups safely. A compromised endpoint or a peer who accepts
+  or automatic key rotation. Use [encrypted identity backups](../README.md#account-setup-and-recovery) to move devices. On sign-in, Mesh renews certificates with 30 days or less remaining,
+  including expired certificates. The client signs the replacement with the original key.
+  The relay and peers validate that key before accepting the new certificate.
+  The original fingerprint and encrypted backups remain valid. Update both clients
+  and the relay before renewal. Store backups safely. A compromised endpoint or a peer who accepts
   a code without comparing it with the intended peer is outside the threat model.
 - Messages are ordered within one TLS session. The inner stream uses a 4-byte
   big-endian length and 1–4,096 UTF-8 bytes per message. A leading escape byte protects literal file-control prefixes. Update both peers for this feature. The relay is live-only
   and holds bounded buffers in memory. It does not persist or read chat text.
 
+## Session and transfer behavior
+
+- Sessions expire after 15 idle minutes or 12 hours total. Automatic contact polling and idle socket checks do not extend the session. Sign in again after expiry.
+- On first deployment the relay adds a session deadline and expires old tokens. Existing accounts and contacts remain intact.
+- The single-worker relay caches permission decisions for up to one second per connection. Logout, session revocation and contact changes invalidate them immediately.
+- When the connection drops unexpectedly, the guided lobby retries after 1, 2 and 4 seconds. Compare the new verification code. Messages and file transfers are never replayed automatically.
+- Both terminal views accept `/send PATH` (up to 2,800 bytes), `/file PATH` (1 byte to 64 MiB) and `/save PATH`. Save the latest verified file before another arrives or the conversation ends. Existing paths cannot be overwritten.
+
 ## Limits and verification
 
-The Cloud preview provides a guided contact lobby through `mesh start` and an optional Textual chat view through the explicit Cloud commands. The main CLI shares one sign-in flow across both modes. Relay accounts and
-local credential records are still stored separately, and the relay must be configured once.
-A TUI login and contact manager, offline
-queues, delivery/read receipts, automatic reconnection, encrypted history,
-refresh-token rotation, key management, and account recovery/deletion are
-future work. SQLAlchemy creates the preview schema at startup. This is not a
-migration or upgrade system.
+Run `mesh start` for the contact lobby and `/box USERNAME` for the Textual view.
+Local and relay credentials are stored separately. The default relay is preconfigured.
+Identity recovery requires an encrypted backup from the original device.
 
-The tests run real HTTP and WebSocket clients against a local relay and verify
-contact authorization and mutual TLS. Compose deployment, remote-host delivery,
-and a hosted six-platform Cloud run need a configured environment. No
-production URL or measured cloud throughput is published.
+Tests exercise HTTP and WebSocket connections against a local relay, including
+mutual TLS, renewal, contact authorization and transfer integrity. The six-pair
+Tailscale workflow exercises direct messaging. It does not test the hosted relay.
+Offline queues, read receipts and password recovery remain unsupported.
 
 ## Deploy a test relay on Render
 

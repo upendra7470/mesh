@@ -1,17 +1,20 @@
 """Optional Textual conversation view for an already verified cloud session."""
 
+import tempfile
 from datetime import datetime
+from pathlib import Path
 from typing import ClassVar, Protocol
 
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import BindingType
 from textual.widgets import Footer, Header, Input, RichLog, Static
-from websockets.exceptions import ConnectionClosed
+from websockets.exceptions import ConnectionClosed, ConnectionClosedError
 
 from mesh.chat import ChatError
 from mesh.cloud.client import visible
-from mesh.cloud.transport import ESCAPE, MAX_TEXT, escape_text
+from mesh.cloud.transfers import Files
+from mesh.cloud.transport import MAX_TEXT, escape_text
 
 
 class ChatStream(Protocol):
@@ -34,7 +37,15 @@ class ChatBox(App[None]):
         super().__init__()
         self.title = f"Mesh Cloud · {peer}"
         self.peer = peer
+        self.interrupted = False
         self.stream = stream
+        self.storage = tempfile.TemporaryDirectory()
+        self.files = Files(
+            stream, Path(self.storage.name), lambda msg: self.show_message("Mesh", msg)
+        )
+
+    def on_unmount(self) -> None:
+        self.storage.cleanup()
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -64,9 +75,13 @@ class ChatBox(App[None]):
     async def read_messages(self) -> None:
         try:
             while True:
-                self.show_message(
-                    self.peer, (await self.stream.receive()).removeprefix(ESCAPE)
-                )
+                message = await self.files.receive(await self.stream.receive())
+                if message is not None:
+                    self.show_message(self.peer, message)
+        except (ConnectionClosedError, ConnectionError, TimeoutError):
+            self.interrupted = True
+            self.exit()
+            return
         except (ConnectionClosed, ChatError, OSError, ValueError):
             self.disconnected()
 
@@ -83,7 +98,14 @@ class ChatBox(App[None]):
             )
             return
         try:
+            if await self.files.command(message):
+                event.input.clear()
+                return
             await self.stream.send(escape_text(message))
+        except (ConnectionClosedError, ConnectionError, TimeoutError):
+            self.interrupted = True
+            self.exit()
+            return
         except (ConnectionClosed, ChatError, OSError):
             self.disconnected()
             return

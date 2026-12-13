@@ -38,7 +38,9 @@ async def first_connection(
     raise RuntimeError("No ready listener returned a connection.")
 
 
-async def hybrid_lobby(accounts: Accounts, username: str) -> None:
+async def hybrid_lobby(
+    accounts: Accounts, username: str, *, offline: bool = False
+) -> None:
     """Keep local and internet discovery active independently."""
     addresses = [
         packed
@@ -46,7 +48,7 @@ async def hybrid_lobby(accounts: Accounts, username: str) -> None:
         if is_local_address(IPv4Address(packed))
         and IPv4Address(packed) not in TAILSCALE_IPV4
     ]
-    tailnet = await asyncio.to_thread(read_tailnet)
+    tailnet = None if offline else await asyncio.to_thread(read_tailnet)
     if not addresses and tailnet is None:
         await local_lobby(accounts, username)
         return
@@ -65,7 +67,14 @@ async def hybrid_lobby(accounts: Accounts, username: str) -> None:
                 try:
                     port, pin, lan_incoming = await lan_stack.enter_async_context(
                         listener(
-                            "0.0.0.0", username=username, tls_identity=tls_identity
+                            "0.0.0.0",
+                            username=username,
+                            tls_identity=tls_identity,
+                            allowed_local_ips=frozenset(
+                                str(IPv4Address(ip)) for ip in addresses
+                            )
+                            if offline
+                            else None,
                         )
                     )
                     discover_lan = await lan_stack.enter_async_context(
@@ -106,6 +115,18 @@ async def hybrid_lobby(accounts: Accounts, username: str) -> None:
                 )
 
             local, internet = await asyncio.gather(lan_routes(), internet_routes())
+            if offline:
+                nearby_devices = []
+                for device in local:
+                    ips = tuple(
+                        ip
+                        for ip in device.addresses
+                        if is_local_address(IPv4Address(ip))
+                        and IPv4Address(ip) not in TAILSCALE_IPV4
+                    )
+                    if ips:
+                        nearby_devices.append(replace(device, addresses=ips))
+                return nearby_devices
             return merge_routes(local, internet)
 
         print(
