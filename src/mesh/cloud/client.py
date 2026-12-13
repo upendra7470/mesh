@@ -5,7 +5,9 @@ import hmac
 import json
 import os
 import re
+import shutil
 import sqlite3
+import tempfile
 from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
@@ -16,6 +18,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 from websockets.exceptions import ConnectionClosed, WebSocketException
 
 from mesh.chat import ChatError, host_context, terminal_line
+from mesh.cloud import transfers
 from mesh.cloud.attachments import PREFIX, decode_file, encode_file
 from mesh.cloud.history import History
 from mesh.cloud.transport import EncryptedStream, fingerprint, open_relay, peer_context
@@ -245,6 +248,8 @@ async def chat(
                 for entry in history.recent():
                     print(visible(entry))
 
+            storage = tempfile.TemporaryDirectory()
+            pending_path = Path(storage.name) / "verified"
             pending: bytes | None = None
 
             async def sending() -> None:
@@ -254,15 +259,28 @@ async def chat(
                     if message == "/quit":
                         return
                     if message.startswith("/save "):
-                        if pending is None:
+                        if pending is None and not pending_path.exists():
                             print("No pending attachment.")
                             continue
                         try:
                             with Path(message[6:]).expanduser().open("xb") as target:
-                                target.write(pending)
+                                if pending is None:
+                                    with pending_path.open("rb") as source:
+                                        shutil.copyfileobj(source, target)
+                                else:
+                                    target.write(pending)
+                            pending_path.unlink(missing_ok=True)
                             pending = None
                             print("Saved attachment.")
                         except OSError as error:
+                            print(error)
+                        continue
+                    if message.startswith("/file "):
+                        try:
+                            await transfers.send_file(
+                                Path(message[6:]).expanduser(), stream
+                            )
+                        except (OSError, ValueError) as error:
                             print(error)
                         continue
                     if message.startswith("/send "):
@@ -286,9 +304,18 @@ async def chat(
                 nonlocal pending
                 while True:
                     message = await stream.receive()
+                    if message.startswith(transfers.PREFIX):
+                        async with asyncio.timeout(600):
+                            filename = await transfers.receive_file(
+                                message, stream, pending_path
+                            )
+                        pending = None
+                        print(f"Verified file: {visible(filename)}. Use /save PATH.")
+                        continue
                     if message.startswith(PREFIX):
                         try:
                             filename, pending = decode_file(message)
+                            pending_path.unlink(missing_ok=True)
                         except (TypeError, ValueError):
                             print("Invalid attachment.")
                             continue
@@ -309,6 +336,7 @@ async def chat(
                 for task in tasks:
                     task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
+                storage.cleanup()
     except ConnectionClosed:
         print("Cloud chat disconnected.", flush=True)
     except (WebSocketException, OSError, ValueError) as error:
