@@ -209,3 +209,14 @@ If discovery fails, check key enrollment and peer visibility. For timeouts, chec
 ## License
 
 [MIT](LICENSE)
+
+### Experimental LAN handoff
+
+Set `MESH_LAN_HANDOFF=1` on both clients before starting a verified online chat to
+share private IPv4 endpoints inside the encrypted session. On the same private
+/24 network, Mesh tries sending TLS records directly over UDP. It sends a short
+reference through the relay after an authenticated acknowledgement. If the
+local route stops responding, the complete record travels through the relay.
+Mesh retries the local path after ten seconds. Changing IP requires reconnecting.
+The relay still provides ordering and must stay connected. For completely
+disconnected networks use `mesh start --offline`.
