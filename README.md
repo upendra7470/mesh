@@ -264,3 +264,12 @@ erase terminal scrollback, saved transcripts or screenshots.
 
 Alerts are off by default. Set `MESH_NOTIFICATIONS=1` to enable them on launch.
 Alerts show only “Mesh: New message” and are limited to one per five seconds.
+
+### Backup relays
+
+Optionally set `MESH_BACKUP_RELAYS` to up to four comma-separated HTTPS origins.
+`mesh doctor` probes their readiness. If the main relay is unreachable during
+interactive sign-in, Mesh selects the first healthy backup and asks for fresh
+credentials. You need an existing account and identity there. It never replicates
+accounts, forwards your original credentials or saves an automatic selection.
+A mid-chat outage still retries the original relay. Restart to select a backup.
