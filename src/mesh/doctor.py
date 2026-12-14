@@ -2,6 +2,7 @@
 
 import json
 import shutil
+import sys
 from importlib.metadata import version
 from urllib.request import ProxyHandler, build_opener
 
@@ -10,8 +11,13 @@ from mesh.chat import ChatError
 
 def diagnose() -> int:
     print(f"Mesh {version('mesh-lan')}")
-    for tool in ("uv", "git"):
-        print(f"{tool}: {'available' if shutil.which(tool) else 'missing for updates'}")
+    if getattr(sys, "frozen", False):
+        print("Standalone client · updates from GitHub Releases")
+    else:
+        for tool in ("uv", "git"):
+            print(
+                f"{tool}: {'available' if shutil.which(tool) else 'missing for updates'}"
+            )
     try:
         from mesh.cloud.cli import configured_api
         from mesh.cloud.client import NoRedirect
@@ -24,7 +30,7 @@ def diagnose() -> int:
             if json.loads(response.read(1024)) != {"status": "ready"}:
                 raise ChatError("Unexpected readiness response.")
     except ModuleNotFoundError:
-        print("Online client missing. Install mesh-lan with the cloud extra.")
+        print("Online client missing. Reinstall Mesh.")
         return 1
     except (OSError, ValueError, ChatError) as error:
         print(f"Relay check failed: {error}. Use mesh start --offline for nearby chat.")

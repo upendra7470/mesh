@@ -18,65 +18,61 @@ Connected. Chatting with chintu.
 
 ## Quick start
 
-### 1. Install the prerequisites
+### Install from GitHub
 
-Mesh requires Python 3.12 or later. uv can install Python when needed. To install Mesh from the public repository, you'll also need Git. No GitHub account is required.
+Use this one-line command in macOS Terminal, Linux, Windows Command Prompt or PowerShell 7. It installs the current `main` branch. No GitHub account is required.
 
-**Windows (Command Prompt or PowerShell)**
+```sh
+uv tool install --reinstall --python 3.12 "mesh-lan @ git+https://github.com/upendra7470/mesh.git@main" && uv tool update-shell
+```
+
+Open a **new terminal** and run `mesh --version`. If you use Windows PowerShell 5.1, run the command in Command Prompt instead.
+
+<details>
+<summary>Missing uv or Git?</summary>
+
+On Windows, run these commands in Command Prompt, then reopen it.
 
 ```cmd
 winget install --id astral-sh.uv -e
 winget install --id Git.Git -e --source winget
 ```
 
-Skip any tool you already have. Close the terminal and open a new one after installation. Verify with `uv --version` and `git --version`. If WinGet is unavailable, use the official [uv installation guide](https://docs.astral.sh/uv/getting-started/installation/) and [Git for Windows installer](https://git-scm.com/download/win).
+On macOS and Linux, follow the [uv installation guide](https://docs.astral.sh/uv/getting-started/installation/) and [Git installation guide](https://git-scm.com/install). Check both with `uv --version` and `git --version`. uv can install Python 3.12 automatically.
 
-**macOS and Linux:** Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and [Git](https://git-scm.com/install) if they are missing.
+</details>
 
-### 2. Install or update Mesh
+### Other installation options
+
+| Download | How to install |
+| --- | --- |
+| Python wheel | Type `uv tool install --reinstall --python 3.12 ` followed by the actual path to the downloaded `.whl` file. Run `uv tool update-shell` and reopen your terminal. Git is optional for this installation. |
+| Standalone client | When available, download the matching OS and CPU asset from [Releases](https://github.com/upendra7470/mesh/releases). Rename it to `mesh` or `mesh.exe` and place it in a writable directory on your PATH. On macOS or Linux run `chmod +x mesh` in that directory. |
+
+The standalone client needs no Python, Git or uv. Use the GitHub installation above if there is no matching release. A wheel may still need internet access to download dependencies.
+
+### Update an existing installation
 
 ```sh
-uv tool install --reinstall --python 3.12 "mesh-lan @ git+https://github.com/upendra7470/mesh.git@main"
-uv tool update-shell
+mesh update
 ```
 
-Open a new terminal and run `mesh --version`.
+- **uv tool** — reinstalls from `main` using uv and Git. For a wheel-only setup without Git, reinstall the new wheel using its actual path.
+- **Standalone** — checks the latest published stable release and verifies the matching binary's size and SHA-256 digest before replacing it. On Windows, close other Mesh sessions and wait for the PowerShell helper to confirm replacement.
+- **Older versions** — if `mesh update` is unavailable, repeat the install command. For older standalone clients that use uv to update, replace the binary manually once.
 
-If you received a wheel instead, run `uv tool install --reinstall ./mesh_lan-1.0.0rc1-py3-none-any.whl` from the download folder, using the actual filename. Wheel installation does not require Git. Dependency downloads may need internet access.
-
-### 3. Start a chat
-
-**On both computers**
-
-1. Run `mesh register` once. Choose 12–128 characters for the default relay. Shorter nonblank passwords work locally.
-2. Run `mesh start`, sign in, and pick the other username. Press Enter to refresh the list.
-3. Compare the eight-digit codes through a trusted channel. If they match, both type `y` and chat.
-
-| Verify install | Chat commands |
-| --- | --- |
-| `mesh --version` | `/who` shows the peer · `/help` lists commands · `/quit` disconnects |
-
-If the shell cannot find `mesh`, run `uv tool update-shell` and open a new terminal.
+Check the installed version with `mesh --version`. The version on `main` can differ from the latest stable release.
 
 ## Mesh Cloud quick start
 
-Use this mode for chat across networks without Tailscale. Both people need the
-same publicly reachable **HTTPS Mesh Cloud relay**. The default relay is hosted on Render. An alternative relay can be configured
-using mesh cloud config. Use the same
-`mesh register` and `mesh start` commands for nearby and online chat.
-
-### Install the cloud client on both computers
-
-```sh
-uv tool install --reinstall --python 3.12 "mesh-lan @ git+https://github.com/upendra7470/mesh.git@main"
-uv tool update-shell
-```
-
-Open a new terminal and create your account. The default relay requires a password of 12–128 characters.
+Run these commands on both computers. Register once, then use `mesh start` for later chats.
 
 ```sh
 mesh register
+mesh start
 ```
+
+Choose 12–128 characters for the default relay. Shorter nonblank passwords work locally. The hosted relay is preconfigured for chat across networks. Both people must use the same relay.
 
 ### Connect with a friend
 
@@ -115,7 +111,7 @@ Online sessions expire after 15 minutes of inactivity or 12 hours total. Certifi
 
 Recovery requires a backup made before losing the original device. It restores the identity key only. It does not restore chat history, saved contact fingerprints or a forgotten password. A stolen private key still requires separate remediation.
 
-Both `mesh` and `mesh-cloud` are installed by default. Only relay operators need to run `mesh-cloud`.
+The uv installation includes both `mesh` and `mesh-cloud`. Only relay operators need to run `mesh-cloud`.
 
 ### Host a relay
 
@@ -128,29 +124,24 @@ address of a deployed relay.
 
 ```mermaid
 flowchart TD
-    A["Sign in and select a peer"] --> B{"Available route"}
-    B -->|"Preferred"| C["Local IPv4 LAN"]
-    B -->|"Across networks"| D["Tailscale"]
-    C -->|"LAN connection fails"| D
-    C --> E["Compare verification codes"]
-    D --> E
-    E --> F["Approve and exchange TLS-encrypted messages"]
+    A["mesh start"] --> B{"Relay available?"}
+    B -->|Yes| C["Online contacts"]
+    B -->|No, local login succeeds| D["Nearby discovery"]
+    C -->|/nearby| D
+    D --> E["LAN first, then Tailscale if available"]
+    C --> F["Compare codes and approve"]
+    E --> F
+    F --> G["Encrypted conversation"]
 ```
 
-Mesh discovers users through multicast DNS on the LAN and the Tailscale client across networks. Alternate routes are grouped by TLS certificate. Route fallback happens before pairing. Start a new chat if an active connection drops.
-
-| Privacy | Scope |
-| --- | --- |
-| TLS between Mesh processes · Local accounts with salted scrypt password hashes · No saved chat history | One-to-one · One line per message · Up to 4,096 bytes per message |
-
-Mesh requires no messaging server. A Tailscale route can carry encrypted traffic through a relay.
+`mesh start --offline` skips both the relay and Tailscale. Direct messages are limited to 4,096 UTF-8 bytes. Online chat history is optional.
 
 ## Connection modes
 
 | Situation | Command | Network requirement |
 | --- | --- | --- |
-| Let Mesh choose | `mesh start` | Shared IPv4 LAN or tailnet |
-| Discover peers offline | `mesh start --lan` | Same IPv4 LAN with multicast DNS |
+| Let Mesh choose | `mesh start` | Hosted relay, local IPv4 LAN or tailnet |
+| Discover peers offline | `mesh start --offline` | Same IPv4 LAN with multicast DNS |
 | Test in two terminals | `mesh start --local` | Two local usernames on one computer |
 | Connect offline by IP | `mesh offline --bind HOST_IP` | Reachable IPv4 address |
 | Connect over Tailscale by IP | `mesh online --bind HOST_TAILSCALE_IP` | Shared tailnet with TCP 8765 allowed by default |
@@ -158,7 +149,7 @@ Mesh requires no messaging server. A Tailscale route can carry encrypted traffic
 
 For either direct-by-IP mode, run the command printed by the host on the second computer. Use `--port` to override the default port.
 
-**Test offline on two devices.** Install Mesh first. Keep the LAN connected, disconnect its internet uplink, switch off Tailscale, then run `mesh start --lan` on both. Check discovery, messages in both directions, and reconnect after `/quit`.
+**Test offline on two devices.** Install Mesh first. Keep the LAN connected, disconnect its internet uplink, then run `mesh start --offline` on both. Check discovery, messages in both directions, and reconnect after `/quit`.
 
 ## Verified compatibility
 

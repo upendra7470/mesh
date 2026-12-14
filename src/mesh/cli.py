@@ -2,10 +2,7 @@
 
 import argparse
 import asyncio
-import importlib.util
-import shutil
 import sqlite3
-import subprocess
 import sys
 from collections.abc import Sequence
 from contextlib import suppress
@@ -138,9 +135,7 @@ def start_chat(lan: bool, local: bool, offline: bool = False) -> None:
                 raise
         except ModuleNotFoundError as error:
             if not local_login:
-                raise ChatError(
-                    "Install Mesh with the [cloud] extra to sign in online."
-                ) from error
+                raise ChatError("Reinstall Mesh to sign in online.") from error
             print("Online messaging is unavailable. Looking for nearby users.")
         except (AccountError, ChatError) as error:
             if not local_login:
@@ -176,7 +171,9 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", metavar="COMMAND")
     commands.add_parser("doctor", help="Check installation and relay readiness.")
     commands.add_parser("logout", help="Sign out all online sessions for your account.")
-    commands.add_parser("update", help="Install the latest Mesh from GitHub with uv.")
+    commands.add_parser(
+        "update", help="Update the installed Mesh tool or standalone client."
+    )
     start = commands.add_parser("start", help="Sign in and find someone to chat with.")
     location = start.add_mutually_exclusive_group()
     location.add_argument(
@@ -278,24 +275,14 @@ def main(argv: Sequence[str] | None = None) -> int:
 
                 return diagnose()
             case "update":
-                uv = shutil.which("uv")
-                if not uv:
-                    raise ChatError("Install uv before running mesh update.")
-                extras = (
-                    "cloud,server" if importlib.util.find_spec("uvicorn") else "cloud"
-                )
-                package = f"mesh-lan[{extras}] @ git+https://github.com/upendra7470/mesh.git@main"
-                return subprocess.run(
-                    [uv, "tool", "install", "--reinstall", "--python", "3.12", package],
-                    check=False,
-                ).returncode
+                from mesh.update import update
+
+                return update()
             case "cloud":
                 try:
                     from mesh.cloud.cli import run_cloud
                 except ModuleNotFoundError as error:
-                    raise ChatError(
-                        "Install Mesh with the [cloud] extra to use cloud chat."
-                    ) from error
+                    raise ChatError("Reinstall Mesh to use cloud chat.") from error
                 run_cloud(args)
             case "register":
                 register_account()

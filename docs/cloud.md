@@ -2,8 +2,7 @@
 
 Mesh Cloud adds an optional internet relay to Mesh. Two people can connect to
 the same deployment over the internet without installing Tailscale, discovering
-IP addresses, or forwarding ports on their own routers. A shared HTTPS server
-must be deployed first. Existing LAN and Tailscale commands remain available.
+IP addresses, or forwarding ports on their own routers. The default HTTPS relay is preconfigured. Deploy a separate server only for self-hosting. Existing LAN and Tailscale commands remain available.
 
 ```mermaid
 flowchart LR

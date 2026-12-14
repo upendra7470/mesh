@@ -1,6 +1,7 @@
 import os
 import subprocess
 import sys
+import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -24,7 +25,9 @@ def cli(
 
 def test_help_and_version(tmp_path: Path) -> None:
     assert "start" in cli(tmp_path, "--help").stdout
-    assert "mesh 1.0.0rc1" in cli(tmp_path, "--version").stdout
+    project = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    expected = tomllib.loads(project.read_text(encoding="utf-8"))["project"]["version"]
+    assert cli(tmp_path, "--version").stdout.strip() == f"mesh {expected}"
 
 
 def test_start_preserves_id_across_processes(tmp_path: Path) -> None:
