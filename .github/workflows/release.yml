@@ -1,5 +1,9 @@
 name: Mesh release builds
 on:
+  pull_request:
+    paths:
+      - '.github/workflows/release.yml'
+      - 'src/mesh/update.py'
   workflow_dispatch:
   push:
     tags: ['v*']
@@ -31,6 +35,7 @@ jobs:
             test "v${version#mesh }" = "$GITHUB_REF_NAME"
           fi
           "$binary" --help
+          "$binary" update --help
           mv "$binary" "dist/mesh-$RUNNER_OS-$RUNNER_ARCH${binary#dist/mesh}"
       - uses: actions/upload-artifact@v4
         with:

@@ -1,6 +1,6 @@
 # Learn Python by reading Mesh
 
-Start by running Mesh in two tabs. Sign in as different users, open a chat, and
+Start by running `mesh start --local` in two tabs. Sign in as different users, open a chat, and
 send one message. Keep this guide open and follow that message through the code.
 
 ## Where to start
@@ -15,7 +15,7 @@ send one message. Keep this guide open and follow that message through the code.
 | [discovery.py](../src/mesh/discovery.py) | Read this after the two-tab flow. It supplies the same picker with contacts found through multicast DNS when you use `--lan`. |
 | [identity.py](../src/mesh/identity.py) | The standalone `mesh profile` command stores a stable device UUID. Regular sign-in uses the account store. |
 
-## Trace one message
+## Trace one local message
 
 1. **Sign in.** `start_chat()` reads the username and password.
    `Accounts.authenticate()` loads the account's salt and saved digest, derives
