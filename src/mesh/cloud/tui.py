@@ -13,6 +13,7 @@ from websockets.exceptions import ConnectionClosed, ConnectionClosedError
 
 from mesh.chat import ChatError
 from mesh.cloud.client import visible
+from mesh.cloud.delivery import Delivery
 from mesh.cloud.transfers import Files
 from mesh.cloud.transport import MAX_TEXT, escape_text
 
@@ -41,7 +42,9 @@ class ChatBox(App[None]):
         self.stream = stream
         self.storage = tempfile.TemporaryDirectory()
         self.files = Files(
-            stream, Path(self.storage.name), lambda msg: self.show_message("Mesh", msg)
+            stream,
+            Path(self.storage.name),
+            lambda message: self.show_message("Mesh", message),
         )
 
     def on_unmount(self) -> None:
@@ -59,6 +62,17 @@ class ChatBox(App[None]):
     def on_mount(self) -> None:
         self.query_one(Input).focus()
         self.run_worker(self.read_messages())
+        if isinstance(self.stream, Delivery):
+            self.stream.notify = lambda message: self.show_message("Mesh", message)
+            self.run_worker(self.retry_messages())
+
+    async def retry_messages(self) -> None:
+        if isinstance(self.stream, Delivery):
+            try:
+                await self.stream.retry()
+            except (ConnectionClosed, OSError, ChatError):
+                self.interrupted = True
+                self.exit()
 
     def show_message(self, name: str, message: str) -> None:
         line = Text(f"{datetime.now():%H:%M}  ", style="dim")
@@ -101,7 +115,10 @@ class ChatBox(App[None]):
             if await self.files.command(message):
                 event.input.clear()
                 return
-            await self.stream.send(escape_text(message))
+            if isinstance(self.stream, Delivery):
+                await self.stream.send_text(message)
+            else:
+                await self.stream.send(escape_text(message))
         except (ConnectionClosedError, ConnectionError, TimeoutError):
             self.interrupted = True
             self.exit()
