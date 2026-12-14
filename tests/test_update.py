@@ -179,3 +179,15 @@ def test_replace_failure_preserves_original(release, monkeypatch):
         update.standalone(target, "0.9.0")
     assert target.read_bytes() == b"original"
     assert list(target.parent.iterdir()) == [target]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows replacement helper")
+def test_windows_rechecks_staged_file(tmp_path):
+    target = tmp_path / "mesh.exe"
+    target.write_bytes(b"original")
+    staged = tmp_path / "staged"
+    staged.write_bytes(b"changed after download")
+    worker = update.windows_replace(staged, target, DIGEST)
+    assert worker.wait(timeout=40) != 0
+    assert target.read_bytes() == b"original"
+    assert not staged.exists()

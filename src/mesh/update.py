@@ -118,13 +118,19 @@ try {
         try {
             $handle = [IO.File]::Open($target, 'Open', 'Read', 'None')
             $handle.Dispose()
-            if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne $env:MESH_HASH) {
+            $stream = [IO.File]::OpenRead($source)
+            try {
+                $sha = [Security.Cryptography.SHA256]::Create()
+                try { $hash = [BitConverter]::ToString($sha.ComputeHash($stream)) }
+                finally { $sha.Dispose() }
+            } finally { $stream.Dispose() }
+            if ($hash.Replace('-', '') -ne $env:MESH_HASH) {
                 throw 'Staged Mesh update changed.'
             }
             $backup = $source + '.bak'
             [IO.File]::Replace($source, $target, $backup)
-            Remove-Item -LiteralPath $backup -ErrorAction SilentlyContinue
-            Write-Host 'Mesh updated. Run mesh --version to verify.'
+            [IO.File]::Delete($backup)
+            [Console]::WriteLine('Mesh updated. Run mesh --version to verify.')
             exit 0
         } catch [System.IO.IOException] {
             if ($i -eq 59) { throw }
