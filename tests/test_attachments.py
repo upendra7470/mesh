@@ -42,3 +42,39 @@ def test_chunked_file_integrity(tmp_path):
         assert target.read_bytes() == source.read_bytes()
 
     asyncio.run(run())
+
+
+def test_resume_after_disconnect(tmp_path):
+    import asyncio
+    import base64
+    import hashlib
+    import json
+    from unittest.mock import AsyncMock
+
+    import pytest
+
+    from mesh.cloud.delivery import Delivery, Outbox
+    from mesh.cloud.resume import HEADER, download
+    from mesh.cloud.transfers import CHUNK, PREFIX
+
+    (tmp_path / "key.pem").write_bytes(b"device")
+    data = b"x" * CHUNK + b"last"
+    frame = HEADER + json.dumps(["a", len(data), hashlib.sha256(data).hexdigest()])
+    target = tmp_path / "verified"
+    stream = AsyncMock()
+    delivery = Delivery(stream, Outbox(tmp_path, "bob", "pin"))
+    stream.receive.side_effect = [
+        "F" + PREFIX + base64.b64encode(data[:CHUNK]).decode(),
+        ConnectionError(),
+    ]
+    with pytest.raises(ConnectionError):
+        asyncio.run(download(frame, delivery, target, print))
+    assert not target.exists()
+    assert data[:CHUNK] not in next(tmp_path.glob("*.partial")).read_bytes()
+    stream.receive.side_effect = [
+        "F" + PREFIX + base64.b64encode(data[CHUNK:]).decode()
+    ]
+    asyncio.run(download(frame, delivery, target, print))
+    stream.send.assert_awaited_with("R" + str(CHUNK))
+    assert target.read_bytes() == data
+    assert not list(tmp_path.glob("*.partial"))

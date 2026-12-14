@@ -273,15 +273,21 @@ async def chat(
                 pin(directory, peer, verified, verified)
             channel: EncryptedStream | Delivery = stream
             protocol = stream.tls.selected_alpn_protocol()
-            if protocol == "mesh-lan-delivery-1":
+            if protocol in ("mesh-lan-delivery-1", "mesh-lan-delivery-2"):
                 local = LocalPath()
                 resources.callback(local.close)
                 host = websocket.local_address[0]
                 await stream.send(await local.offer(host))
                 local.accept(host, await asyncio.wait_for(stream.receive(), 10))
                 stream.lan = local
-            if protocol in ("mesh-delivery-1", "mesh-lan-delivery-1"):
+            if protocol in (
+                "mesh-delivery-1",
+                "mesh-lan-delivery-1",
+                "mesh-delivery-2",
+                "mesh-lan-delivery-2",
+            ):
                 stream.delivery = True
+                stream.resume = protocol.endswith("-2")
                 channel = Delivery(
                     stream, Outbox(directory, peer, identity_pin or expected)
                 )
