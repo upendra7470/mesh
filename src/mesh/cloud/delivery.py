@@ -13,6 +13,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from mesh.chat import ChatError
+from mesh.cloud.conversation import Conversation, visible
 from mesh.cloud.transport import MAX_TEXT, EncryptedStream, escape_text
 
 
@@ -103,19 +104,52 @@ class Delivery:
     """Keep receipts out of the UI and out of sequential file downloads."""
 
     def __init__(self, stream: EncryptedStream, outbox: Outbox):
+        self.conversation = Conversation()
         self.stream = stream
         self.outbox = outbox
         self.offset: asyncio.Future[int] | None = None
         self.last = ""
-        self.notify = lambda message: print(message, flush=True)
+        self.notify = lambda message: print(visible(message), flush=True)
 
     async def retry(self) -> None:
         for mid, text in self.outbox.pending():
+            self.conversation.add(mid, text, mine=True)
             await self.stream.send("M" + mid + text)
 
     async def send_text(self, text: str) -> None:
         mid = self.outbox.enqueue(text)
+        self.conversation.add(mid, text, mine=True)
         await self.stream.send("M" + mid + text)
+
+    async def command(self, line: str) -> bool:
+        cmd, _, args = line.partition(" ")
+        if cmd == "/search":
+            for result in self.conversation.search(args) or ["No matches."]:
+                self.notify(result)
+            return True
+        if cmd not in ("/reply", "/react", "/delete", "/edit"):
+            return False
+        prefix, _, text = args.partition(" ")
+        try:
+            mid = self.conversation.match(prefix)
+            if cmd == "/reply":
+                reply = f"↪ {mid[:8]} · {text}"
+                if not text or len(reply.encode()) > MAX_TEXT:
+                    raise ValueError(
+                        "Choose a nonempty reply within the message limit."
+                    )
+                await self.send_text(reply)
+                self.notify(reply)
+            elif self.stream.actions:
+                code = {"/react": "R", "/edit": "E", "/delete": "D"}[cmd]
+                result = self.conversation.apply(code, mid, text, mine=True)
+                await self.stream.send(code + mid + text)
+                self.notify(result)
+            else:
+                self.notify("Both clients need support for message changes.")
+        except ValueError as error:
+            self.notify(str(error))
+        return True
 
     async def send(self, text: str) -> None:
         await self.stream.send("F" + text)
@@ -132,6 +166,7 @@ class Delivery:
                 frame.startswith("R")
                 and self.offset
                 and not self.offset.done()
+                and len(frame) <= 9
                 and frame[1:].isdecimal()
             ):
                 self.offset.set_result(int(frame[1:]))
@@ -143,13 +178,20 @@ class Delivery:
             kind, mid, text = frame[:1], frame[1:33], frame[33:]
             if not re.fullmatch("[0-9a-f]{32}", mid):
                 raise ChatError("Invalid delivery identifier.")
-            if kind == "A" and not text:
+            if kind in ("D", "E", "R") and self.stream.actions:
+                try:
+                    notice = self.conversation.apply(kind, mid, text, mine=False)
+                    self.notify("Contact · " + notice)
+                except ValueError:
+                    self.notify("Ignored an invalid message change.")
+            elif kind == "A" and not text:
                 if self.outbox.acknowledge(mid):
                     self.notify("Delivered · " + mid[:8])
             elif kind == "M" and text:
                 if self.outbox.received(mid):
                     await self.stream.send("A" + mid)
                     continue
+                self.conversation.add(mid, text, mine=False)
                 self.last = mid
                 return escape_text(text)
             else:
