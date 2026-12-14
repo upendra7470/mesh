@@ -86,7 +86,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
         raise ValueError(error_message)
 
     permission_version = 0
-    links: dict[tuple[str, str], Link] = {}
+    links: dict[tuple[str, str, str], Link] = {}
     attempts: dict[str, int] = {}
     presence: dict[str, tuple[str, float]] = {}
     window = -1
@@ -255,7 +255,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
         records = await run_in_threadpool(app.state.store.list_contacts, user)
         mark_online(user, token)
         online = {name for name, _ in presence.values()} | {
-            sender for sender, _ in links
+            sender for sender, _, _ in links
         }
         return [
             {
@@ -302,8 +302,12 @@ def create_app(database_url: str | None = None) -> FastAPI:
         except HTTPException:
             await socket.close(code=1008)
             return
-        key = (user, peer)
-        reverse = (peer, user)
+        room = socket.query_params.get("room", "")
+        if room and not re.fullmatch("[a-f0-9]{64}", room):
+            await socket.close(code=1008)
+            return
+        key = (user, peer, room)
+        reverse = (peer, user, room)
 
         # A single relay worker invalidates cached checks on logout or contact changes.
         checked_version = -1
@@ -336,7 +340,12 @@ def create_app(database_url: str | None = None) -> FastAPI:
             socket.headers.get("origin")
             or not await permitted()
             or len(links) >= MAX_CONNECTIONS
-            or any(sender == user for sender, _ in links)
+            or key in links
+            or any(
+                sender == user and (not room or active_room != room)
+                for sender, _, active_room in links
+            )
+            or sum(sender == user for sender, _, _ in links) >= 7
         ):
             await socket.close(code=1008)
             return
