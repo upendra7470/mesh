@@ -802,3 +802,45 @@ def test_legacy_session_migration_preserves_accounts(tmp_path):
         assert upgraded.certificate("alice") == "unchanged"
     finally:
         upgraded.engine.dispose()
+
+
+def test_three_member_private_room(cloud_url, tmp_path):
+    from contextlib import AsyncExitStack
+    from itertools import combinations
+
+    from mesh.cloud.delivery import Outbox
+    from mesh.cloud.rooms import connect_member, room_command
+
+    users = ("alice", "bob", "cara")
+    accounts = {u: create_account(cloud_url, tmp_path / u, u) for u in users}
+    for a, b in combinations(users, 2):
+        accounts[a][0].call("contacts/" + b, {"action": "request"})
+        accounts[b][0].call("contacts/" + a, {"action": "accept"})
+        for me, peer in ((a, b), (b, a)):
+            value = fingerprint(accounts[peer][1])
+            pin(tmp_path / me, peer, value, value)
+
+    async def run():
+        await room_command(
+            accounts["alice"][0], tmp_path / "alice", "alice", "/invite study bob cara"
+        )
+        assert (
+            "/room study alice bob cara"
+            in Outbox(
+                tmp_path / "alice", "bob", fingerprint(accounts["bob"][1])
+            ).pending()[0][1]
+        )
+        async with AsyncExitStack() as stack, asyncio.timeout(25):
+            pairs = [(a, b) for a in users for b in users if a != b]
+            streams = await asyncio.gather(
+                *(
+                    connect_member(stack, accounts[a][0], tmp_path / a, a, b, "f" * 64)
+                    for a, b in pairs
+                )
+            )
+            links = dict(zip(pairs, streams, strict=True))
+            await asyncio.gather(*(links[a, b].send("hello " + a) for a, b in pairs))
+            for a, b in pairs:
+                assert await links[b, a].receive() == "hello " + a
+
+    asyncio.run(run())
