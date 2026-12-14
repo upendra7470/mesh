@@ -209,6 +209,8 @@ def build_parser() -> argparse.ArgumentParser:
     commands_cloud.add_parser(
         "logout-others", help="Revoke other sessions for this account."
     )
+    commands_cloud.add_parser("devices", help="List active logins.")
+    commands_cloud.add_parser("revoke", help="Sign out one session.").add_argument("id")
     for action in ("backup", "restore"):
         recovery = commands_cloud.add_parser(
             action, help=f"{action.title()} an encrypted identity backup."

@@ -844,3 +844,21 @@ def test_three_member_private_room(cloud_url, tmp_path):
                 assert await links[b, a].receive() == "hello " + a
 
     asyncio.run(run())
+
+
+def test_revoke_only_owned_device(cloud_url, tmp_path):
+    first, _ = create_account(cloud_url, tmp_path / "alice", "alice")
+    other, _ = create_account(cloud_url, tmp_path / "bob", "bob")
+    second = API(cloud_url)
+    second.login("alice", "test-only-password")
+    rows = first.call("devices")
+    assert len(rows) == 2
+    assert first.token not in str(rows) and second.token not in str(rows)
+    key = next(row["id"] for row in rows if not row["current"])
+    with pytest.raises(ChatError):
+        other.call(f"devices/{key}/revoke", {})
+    assert second.call("contacts") == []
+    first.call(f"devices/{key}/revoke", {})
+    with pytest.raises(ChatError):
+        second.call("contacts")
+    assert len(first.call("devices")) == 1

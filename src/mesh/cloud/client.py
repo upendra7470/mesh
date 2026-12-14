@@ -4,6 +4,7 @@ import asyncio
 import hmac
 import json
 import os
+import platform
 import re
 import socket
 import sqlite3
@@ -104,6 +105,8 @@ class API:
 
     def call(self, path: str, payload: dict[str, str] | None = None):
         headers = {"Content-Type": "application/json"}
+        if path == "login":
+            headers["X-Mesh-Platform"] = platform.system()
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"
         request = Request(

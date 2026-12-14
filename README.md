@@ -236,3 +236,11 @@ Repeat `/file PATH` in the next verified conversation with the same contact.
 Updated clients resume at the last authenticated chunk. Mesh keeps one encrypted
 partial file per contact and checks the full SHA-256 before allowing `/save PATH`.
 Starting a different download replaces that contact's partial file.
+
+### Manage devices
+
+Use encrypted backup and restore to sign in on another computer. Run
+`mesh cloud devices` to see login times and reported operating systems.
+Use `mesh cloud revoke ID` to sign out one session or `mesh logout` for all.
+Revocation ends a login. It cannot erase a copied identity key or prevent
+someone who knows the password from signing in again.
