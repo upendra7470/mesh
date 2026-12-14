@@ -244,3 +244,11 @@ Use encrypted backup and restore to sign in on another computer. Run
 Use `mesh cloud revoke ID` to sign out one session or `mesh logout` for all.
 Revocation ends a login. It cannot erase a copied identity key or prevent
 someone who knows the password from signing in again.
+
+### Live conversation commands
+
+In a verified two-person conversation, use `/search TEXT` or `/search` to find
+message IDs among the latest 500 texts. Use `/reply ID TEXT`, `/react ID 👍`,
+`/edit ID TEXT` or `/delete ID`. Only senders can edit or delete their entries.
+Changes update the session search index and appear as notices. They cannot
+erase terminal scrollback, saved transcripts or screenshots.

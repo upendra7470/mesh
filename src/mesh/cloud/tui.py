@@ -116,6 +116,9 @@ class ChatBox(App[None]):
                 event.input.clear()
                 return
             if isinstance(self.stream, Delivery):
+                if await self.stream.command(message):
+                    event.input.clear()
+                    return
                 await self.stream.send_text(message)
             else:
                 await self.stream.send(escape_text(message))
