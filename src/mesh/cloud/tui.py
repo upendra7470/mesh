@@ -1,6 +1,9 @@
 """Optional Textual conversation view for an already verified cloud session."""
 
+import os
+import sys
 import tempfile
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import ClassVar, Protocol
@@ -32,13 +35,20 @@ class ChatBox(App[None]):
     RichLog { height: 1fr; border: round $primary; padding: 0 1; }
     Input { dock: bottom; }
     """
-    BINDINGS: ClassVar[list[BindingType]] = [("ctrl+q", "quit", "Leave")]
+    BINDINGS: ClassVar[list[BindingType]] = [
+        ("ctrl+q", "quit", "Leave"),
+        ("f2", "palette_mode", "Theme"),
+        ("f3", "find_text", "Search"),
+        ("f4", "alerts", "Alerts"),
+    ]
 
     def __init__(self, peer: str, stream: ChatStream) -> None:
         super().__init__()
         self.title = f"Mesh Cloud · {peer}"
         self.peer = peer
         self.interrupted = False
+        self.alerts = os.getenv("MESH_NOTIFICATIONS") == "1"
+        self.last_alert = 0.0
         self.stream = stream
         self.storage = tempfile.TemporaryDirectory()
         self.files = Files(
@@ -46,6 +56,37 @@ class ChatBox(App[None]):
             Path(self.storage.name),
             lambda message: self.show_message("Mesh", message),
         )
+
+    def action_palette_mode(self) -> None:
+        self.theme = (
+            "textual-dark" if self.theme == "textual-light" else "textual-light"
+        )
+
+    def action_find_text(self) -> None:
+        field = self.query_one(Input)
+        if field.value:
+            self.notify("Finish your draft before searching.")
+            return
+        field.focus()
+        field.value = "/search "
+        field.cursor_position = len(field.value)
+
+    def action_alerts(self) -> None:
+        self.alerts = not self.alerts
+        self.notify("Terminal alerts enabled" if self.alerts else "Terminal alerts off")
+
+    def incoming_alert(self) -> None:
+        # OSC 9 is supported by some desktop terminals. Never interpolate peer input.
+        now = time.monotonic()
+        if (
+            self.alerts
+            and not self.app_focus
+            and sys.stdout.isatty()
+            and now - self.last_alert >= 5
+        ):
+            sys.stdout.write("\x1b]9;Mesh: New message\x07")
+            sys.stdout.flush()
+            self.last_alert = now
 
     def on_unmount(self) -> None:
         self.storage.cleanup()
@@ -92,6 +133,7 @@ class ChatBox(App[None]):
                 message = await self.files.receive(await self.stream.receive())
                 if message is not None:
                     self.show_message(self.peer, message)
+                    self.incoming_alert()
         except (ConnectionClosedError, ConnectionError, TimeoutError):
             self.interrupted = True
             self.exit()

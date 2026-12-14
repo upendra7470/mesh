@@ -252,3 +252,15 @@ message IDs among the latest 500 texts. Use `/reply ID TEXT`, `/react ID 👍`,
 `/edit ID TEXT` or `/delete ID`. Only senders can edit or delete their entries.
 Changes update the session search index and appear as notices. They cannot
 erase terminal scrollback, saved transcripts or screenshots.
+
+### Chatbox shortcuts
+
+| Key | Action |
+| --- | --- |
+| F2 | Toggle dark and light themes |
+| F3 | Start a search when the input is empty |
+| F4 | Toggle private desktop alerts in terminals supporting OSC 9 and focus reporting |
+| Ctrl+Q | Leave the conversation |
+
+Alerts are off by default. Set `MESH_NOTIFICATIONS=1` to enable them on launch.
+Alerts show only “Mesh: New message” and are limited to one per five seconds.
