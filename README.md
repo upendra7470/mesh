@@ -273,3 +273,17 @@ interactive sign-in, Mesh selects the first healthy backup and asks for fresh
 credentials. You need an existing account and identity there. It never replicates
 accounts, forwards your original credentials or saves an automatic selection.
 A mid-chat outage still retries the original relay. Restart to select a backup.
+
+### Experimental two-relay federation
+
+Two independently operated relays can pair. Both administrators set the same
+secret `MESH_FEDERATION_KEY` using a random 32-byte URL-safe token, stored
+outside Git. Only the second relay sets `MESH_FEDERATION_HUB` to the first
+relay's HTTPS origin. Without a key, the endpoint stays disabled.
+
+Each participant signs into their own relay and enters `/cross USERNAME` in
+Contacts for the other person. Compare the verification codes independently
+before accepting. The partner's identity has a separate pin from a local
+contact of the same name. Each server sees routing metadata and certificates.
+Passwords and user tokens stay on the home relay. This prototype pairs two
+operators, requires both users to opt in, and has no public directory.
