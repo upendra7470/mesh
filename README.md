@@ -229,3 +229,10 @@ and Cara. Each person, including the inviter Alice, enters
 `/room study alice bob cara`. Everyone sees the roster and joins explicitly.
 Rooms use separate pinned TLS links for each pair, require an updated relay,
 and support 3–8 simultaneous members. Rooms close when a member leaves.
+
+### Interrupted transfers
+
+Repeat `/file PATH` in the next verified conversation with the same contact.
+Updated clients resume at the last authenticated chunk. Mesh keeps one encrypted
+partial file per contact and checks the full SHA-256 before allowing `/save PATH`.
+Starting a different download replaces that contact's partial file.
