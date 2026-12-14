@@ -4,6 +4,7 @@ import asyncio
 import socket
 import threading
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,13 @@ def cloud_url(
         monkeypatch.delenv(setting, raising=False)
     else:
         monkeypatch.setenv(setting, minimum)
+    with local_relay(tmp_path) as url:
+        yield url
+
+
+@contextmanager
+def local_relay(tmp_path: Path) -> Iterator[str]:
+    tmp_path.mkdir(exist_ok=True)
     app = create_app(f"sqlite:///{(tmp_path / 'cloud.sqlite3').as_posix()}")
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -903,3 +911,72 @@ def test_relay_selection_checks_only_configured_origins(cloud_url, monkeypatch):
     monkeypatch.setenv("MESH_BACKUP_RELAYS", "http://example.org")
     with pytest.raises(ChatError):
         backups(primary)
+
+
+def test_two_relay_verified_exchange(tmp_path, monkeypatch):
+    from contextvars import ContextVar
+
+    from mesh.cloud import client
+
+    monkeypatch.setenv("MESH_FEDERATION_KEY", "a" * 48)
+    monkeypatch.delenv("MESH_FEDERATION_HUB", raising=False)
+    with local_relay(tmp_path / "left") as left:
+        monkeypatch.setenv("MESH_FEDERATION_HUB", left)
+        with local_relay(tmp_path / "right") as right:
+            alice, _ = create_account(left, tmp_path / "alice", "alice")
+            bob, _ = create_account(right, tmp_path / "bob", "bob")
+
+            async def exchange():
+                with pytest.raises(InvalidStatus):
+                    async with open_relay(
+                        left.replace("http", "ws") + "/v1/cross/alice?from=bob", "wrong"
+                    ):
+                        pytest.fail("Invalid partner authenticated")
+                codes = []
+                code = EncryptedStream.verification_code
+                both = asyncio.Event()
+                received = set()
+                complete = asyncio.Event()
+
+                def capture(stream):
+                    codes.append(code(stream))
+                    if len(codes) == 2:
+                        both.set()
+                    return codes[-1]
+
+                def observe(text):
+                    received.add((participant.get(), text))
+                    if {("bob", "hello"), ("alice", "హలో")} <= received:
+                        complete.set()
+                    return text
+
+                participant: ContextVar[str] = ContextVar("participant")
+                answers = {"alice": iter(["y", "hello"]), "bob": iter(["y", "హలో"])}
+
+                async def prompts():
+                    await both.wait()
+                    assert len(codes) == 2 and codes[0] == codes[1]
+                    answer = next(answers[participant.get()], None)
+                    if answer:
+                        return answer
+                    await complete.wait()
+                    return "/quit"
+
+                monkeypatch.setattr(EncryptedStream, "verification_code", capture)
+                monkeypatch.setattr(client, "visible", observe)
+                monkeypatch.setattr(client, "terminal_line", prompts)
+
+                async def run_client(api, name, peer):
+                    participant.set(name)
+                    await client.chat(
+                        api, name, peer, tmp_path / name, "", "", federated=True
+                    )
+
+                async with asyncio.timeout(20):
+                    await asyncio.gather(
+                        run_client(alice, "alice", "bob"),
+                        run_client(bob, "bob", "alice"),
+                    )
+                assert complete.is_set()
+
+            asyncio.run(exchange())
