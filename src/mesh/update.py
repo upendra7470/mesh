@@ -116,7 +116,8 @@ try {
     for ($i = 0; $i -lt 60; $i++) {
         Start-Sleep -Milliseconds 500
         try {
-            $handle = [IO.File]::Open($target, 'Open', 'Read', 'None')
+            # Windows can rename a running image but cannot open it for writing.
+            $handle = [IO.File]::Open($target, 'Open', 'ReadWrite', 'None')
             $handle.Dispose()
             $stream = [IO.File]::OpenRead($source)
             try {
@@ -129,13 +130,22 @@ try {
             }
             $backup = $source + '.bak'
             [IO.File]::Replace($source, $target, $backup)
-            [IO.File]::Delete($backup)
-            [Console]::WriteLine('Mesh updated. Run mesh --version to verify.')
-            exit 0
-        } catch [System.IO.IOException] {
+            break
+        } catch [System.IO.IOException], [System.UnauthorizedAccessException] {
             if ($i -eq 59) { throw }
         }
     }
+    # Once the swap succeeds, retry only cleanup if the old image is still locked.
+    for ($i = 0; $i -lt 60; $i++) {
+        try {
+            [IO.File]::Delete($backup)
+            break
+        } catch [System.IO.IOException], [System.UnauthorizedAccessException] {
+            if ($i -eq 59) { throw }
+            Start-Sleep -Milliseconds 500
+        }
+    }
+    [Console]::WriteLine('Mesh updated. Run mesh --version to verify.')
 } finally {
     if ([IO.File]::Exists($source)) { [IO.File]::Delete($source) }
 }
