@@ -21,6 +21,7 @@ from mesh.cloud.client import (
     server_url,
     visible,
 )
+from mesh.cloud.delivery import Outbox
 from mesh.cloud.transport import fingerprint
 from mesh.config import config_dir
 
@@ -191,7 +192,7 @@ async def cloud_lobby(api: API, name: str, *, nearby: bool = False) -> bool:
             previous = records
         options = " /nearby for nearby users." if nearby else ""
         print(
-            f"Choose a number or username. /box NAME opens the chatbox. /quit to exit.{options}",
+            f"Choose a number or username. /box NAME for chatbox. /queue NAME TEXT to send later. /quit to exit.{options}",
             flush=True,
         )
         key = asyncio.create_task(terminal_line())
@@ -240,6 +241,16 @@ async def cloud_lobby(api: API, name: str, *, nearby: bool = False) -> bool:
             continue
 
         try:
+            if selection.startswith("/queue "):
+                user, _, text = selection[7:].partition(" ")
+                peer = normalize(user.removeprefix("@"))
+                if records_by_name.get(peer, {}).get("status") != "accepted":
+                    raise ChatError("Queue messages for verified contacts only.")
+                _, actual = await asyncio.to_thread(api.peer_certificate, peer)
+                pin(directory, peer, actual)
+                mid = Outbox(directory, peer, actual).enqueue(text)
+                print(f"Queued {mid[:8]} for your next verified chat with {peer}.")
+                continue
             use_tui = selection.startswith("/box ")
             if use_tui:
                 selection = selection.removeprefix("/box ").strip()
