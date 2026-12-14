@@ -56,12 +56,18 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
           path: binaries
       - run: cd binaries && sha256sum mesh* > SHA256SUMS
+      - name: Attest release files
+        uses: actions/attest@v4
+        with:
+          subject-path: binaries/*
       - run: gh release create "$GITHUB_REF_NAME" binaries/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --draft
         env:
           GH_TOKEN: ${{ github.token }}

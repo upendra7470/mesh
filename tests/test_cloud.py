@@ -207,6 +207,9 @@ def test_textual_chat_sends_messages_and_accepts_quit() -> None:
             app.query_one(Input).value = "hello 🌍"
             await pilot.press("enter")
             assert stream.sent == ["hello 🌍"]
+            app.query_one(Input).value = "/search personal"
+            await pilot.press("enter")
+            assert stream.sent == ["hello 🌍"]
             app.query_one(Input).value = "/quit"
             await pilot.press("enter")
 
@@ -980,3 +983,68 @@ def test_two_relay_verified_exchange(tmp_path, monkeypatch):
                 assert complete.is_set()
 
             asyncio.run(exchange())
+
+
+def test_concurrent_relay_load(cloud_url, tmp_path):
+    """Run independent, verified streams and check every numbered message."""
+    import os
+    import time
+    import tracemalloc
+
+    pairs = int(os.getenv("MESH_LOAD_PAIRS", "2"))
+    rounds = int(os.getenv("MESH_LOAD_ROUNDS", "5"))
+    assert 1 <= pairs <= 6 and 1 <= rounds <= 1000
+    users = [f"client{i}" for i in range(pairs * 2)]
+    accounts = {
+        user: create_account(cloud_url, tmp_path / user, user) for user in users
+    }
+    matches = list(zip(users[::2], users[1::2], strict=True))
+    for a, b in matches:
+        accounts[a][0].call("contacts/" + b, {"action": "request"})
+        accounts[b][0].call("contacts/" + a, {"action": "accept"})
+
+    async def run():
+        barrier = asyncio.Barrier(pairs)
+
+        async def conversation(a, b):
+            first, ac = accounts[a]
+            second, bc = accounts[b]
+            url = cloud_url.replace("http", "ws") + "/v1/relay/"
+            async with (
+                open_relay(url + b, first.token) as left,
+                open_relay(url + a, second.token) as right,
+            ):
+                assert await left.recv() == await right.recv() == "mesh-relay-v1"
+                sender = EncryptedStream(
+                    left, peer_context(tmp_path / a, bc, server=True), server=True
+                )
+                receiver = EncryptedStream(
+                    right, peer_context(tmp_path / b, ac, server=False), server=False
+                )
+                await asyncio.gather(
+                    sender.handshake(fingerprint(bc)),
+                    receiver.handshake(fingerprint(ac)),
+                )
+                assert sender.verification_code() == receiver.verification_code()
+                await barrier.wait()
+                for index in range(rounds):
+                    one = f"{a}-{index} హలో 🌎"
+                    two = f"{b}-{index}".ljust(4096, "x")
+                    await asyncio.gather(sender.send(one), receiver.send(two))
+                    assert await sender.receive() == two
+                    assert await receiver.receive() == one
+
+        async with asyncio.timeout(120):
+            await asyncio.gather(*(conversation(a, b) for a, b in matches))
+
+    tracemalloc.start()
+    try:
+        start = time.perf_counter()
+        asyncio.run(run())
+        elapsed = time.perf_counter() - start
+        peak = tracemalloc.get_traced_memory()[1]
+        print(
+            f"{2 * pairs * rounds} texts in {elapsed:.2f}s including handshakes, peak Python allocations {peak} bytes"
+        )
+    finally:
+        tracemalloc.stop()

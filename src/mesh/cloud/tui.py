@@ -16,6 +16,7 @@ from websockets.exceptions import ConnectionClosed, ConnectionClosedError
 
 from mesh.chat import ChatError
 from mesh.cloud.client import visible
+from mesh.cloud.conversation import session_command
 from mesh.cloud.delivery import Delivery
 from mesh.cloud.transfers import Files
 from mesh.cloud.transport import MAX_TEXT, escape_text
@@ -163,6 +164,9 @@ class ChatBox(App[None]):
                     return
                 await self.stream.send_text(message)
             else:
+                if session_command(message):
+                    self.notify("Message commands require an updated peer.")
+                    return
                 await self.stream.send(escape_text(message))
         except (ConnectionClosedError, ConnectionError, TimeoutError):
             self.interrupted = True
