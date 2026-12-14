@@ -44,6 +44,7 @@ sessions = sql.Table(
     metadata,
     sql.Column("digest", sql.String(64), primary_key=True),
     sql.Column("name", sql.String(32), sql.ForeignKey("users.name"), nullable=False),
+    sql.Column("device", sql.String(16), nullable=False, server_default="unknown"),
     sql.Column("deadline", sql.BigInteger, nullable=False),
     sql.Column("expires", sql.Integer, nullable=False, index=True),
 )
@@ -70,6 +71,15 @@ class Store:
         self.hasher = PasswordHasher()
         self.dummy_hash = self.hasher.hash(secrets.token_urlsafe())
         metadata.create_all(self.engine)
+        if "device" not in {
+            c["name"] for c in sql.inspect(self.engine).get_columns("sessions")
+        }:
+            with self.engine.begin() as db:
+                db.execute(
+                    sql.text(
+                        "ALTER TABLE sessions ADD COLUMN device VARCHAR(16) NOT NULL DEFAULT 'unknown'"
+                    )
+                )
         # Pre-upgrade sessions have no absolute deadline. Expire them on migration.
         if "deadline" not in {
             c["name"] for c in sql.inspect(self.engine).get_columns("sessions")
@@ -94,7 +104,7 @@ class Store:
         except IntegrityError as error:
             raise StoreError("Username unavailable") from error
 
-    def login(self, name: str, password: str) -> str:
+    def login(self, name: str, password: str, device: str = "unknown") -> str:
         with self.engine.connect() as db:
             stored = db.scalar(
                 sql.select(users.c.password_hash).where(users.c.name == name)
@@ -112,6 +122,7 @@ class Store:
             db.execute(
                 sessions.insert().values(
                     digest=digest(token),
+                    device=device,
                     name=name,
                     expires=now + SESSION_SECONDS,
                     deadline=now + MAX_SESSION_SECONDS,
@@ -154,6 +165,45 @@ class Store:
         with self.engine.begin() as db:
             db.execute(renewals.delete().where(renewals.c.name == name))
             db.execute(renewals.insert().values(name=name, certificate=pem))
+
+    def devices(self, name: str, current: str) -> list[dict]:
+        now = int(time.time())
+        with self.engine.connect() as db:
+            rows = db.execute(
+                sql.select(sessions).where(
+                    sessions.c.name == name,
+                    sessions.c.expires > now,
+                    sessions.c.deadline > now,
+                )
+            )
+            return [
+                {
+                    "id": digest(row.digest)[:20],
+                    "device": row.device,
+                    "current": row.digest == digest(current),
+                    "login": row.deadline - MAX_SESSION_SECONDS,
+                }
+                for row in rows
+            ]
+
+    def revoke_device(self, name: str, current: str, identifier: str) -> bool:
+        with self.engine.begin() as db:
+            keys = db.scalars(
+                sql.select(sessions.c.digest).where(
+                    sessions.c.name == name, sessions.c.digest != digest(current)
+                )
+            )
+            key = next((k for k in keys if digest(k)[:20] == identifier), None)
+            if key is None:
+                return False
+            return (
+                db.execute(
+                    sessions.delete().where(
+                        sessions.c.name == name, sessions.c.digest == key
+                    )
+                ).rowcount
+                == 1
+            )
 
     def revoke_others(self, name: str, current: str) -> None:
         with self.engine.begin() as db:
