@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mesh-lan"
-version = "1.0.0rc1"
-description = "Simple one-to-one chat on your local network"
+version = "1.0.0"
+description = "Encrypted terminal chat over local networks and the internet"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
