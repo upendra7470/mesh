@@ -167,7 +167,7 @@ jobs:
           [[ "$verdict" == PASS ]]
       - name: Upload sanitized test diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: mesh-cross-platform-${{ matrix.side }}-${{ github.run_attempt }}
           path: mesh-cross-platform.log
