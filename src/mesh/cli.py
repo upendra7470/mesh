@@ -78,6 +78,7 @@ def start_chat(lan: bool, local: bool, offline: bool = False) -> None:
             from mesh.cloud.client import RelayResponseError, RelayUnavailable
 
             changed_address = False
+            temporary_backup = False
             try:
                 try:
                     connect_account(api, username, password, can_register=local_login)
@@ -104,12 +105,19 @@ def start_chat(lan: bool, local: bool, offline: bool = False) -> None:
                     print("Password updated. Use the new password next time.")
                     api.login(username, new)
                 except RelayUnavailable as error:
-                    if api.origin == DEFAULT_RELAY or not sys.stdin.isatty():
+                    from mesh.cloud.routes import choose_backup
+
+                    if not sys.stdin.isatty():
+                        raise
+                    address = choose_backup(api.origin)
+                    if not address and api.origin == DEFAULT_RELAY:
                         raise
                     print(error)
-                    address = input(
-                        "Paste the current relay address from your host, or press Enter for nearby chat: "
-                    ).strip()
+                    temporary_backup = bool(address)
+                    if not address:
+                        address = input(
+                            "Paste the current relay address from your host, or press Enter for nearby chat: "
+                        ).strip()
                     if not address:
                         raise
                     api = configured_api(address)
@@ -118,14 +126,18 @@ def start_chat(lan: bool, local: bool, offline: bool = False) -> None:
                     )
                     if not password:
                         raise
-                    if local_login:
+                    if local_login and not temporary_backup:
                         accounts.authenticate(username, password)
                     connect_account(api, username, password, can_register=False)
-                    changed_address = True
+                    changed_address = not temporary_backup
                 account_identity(api, username)
                 if changed_address:
                     save_relay(api.origin)
-                if not local_login and not accounts.exists(username):
+                if (
+                    not temporary_backup
+                    and not local_login
+                    and not accounts.exists(username)
+                ):
                     accounts.register(username, password)
                     local_login = True
             except (AccountError, ChatError):

@@ -21,8 +21,11 @@ def diagnose() -> int:
     try:
         from mesh.cloud.cli import configured_api
         from mesh.cloud.client import NoRedirect
+        from mesh.cloud.routes import backup_status
 
         origin = configured_api().origin
+        for backup, healthy in backup_status(origin).items():
+            print(f"Backup {backup} · {'ready' if healthy else 'unavailable'}")
         print(f"Checking {origin} …", flush=True)
         with build_opener(ProxyHandler({}), NoRedirect()).open(
             origin + "/ready", timeout=75

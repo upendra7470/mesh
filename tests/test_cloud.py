@@ -891,3 +891,15 @@ def test_chatbox_shortcuts_preserve_draft():
             await pilot.press("ctrl+q")
 
     asyncio.run(run())
+
+
+def test_relay_selection_checks_only_configured_origins(cloud_url, monkeypatch):
+    from mesh.cloud.routes import backups, choose_backup
+
+    primary = "https://example.org"
+    monkeypatch.setenv("MESH_BACKUP_RELAYS", f"{primary},{cloud_url},{cloud_url}")
+    assert backups(primary) == [cloud_url]
+    assert choose_backup(primary) == cloud_url
+    monkeypatch.setenv("MESH_BACKUP_RELAYS", "http://example.org")
+    with pytest.raises(ChatError):
+        backups(primary)
