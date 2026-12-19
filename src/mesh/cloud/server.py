@@ -192,8 +192,11 @@ def create_app(database_url: str | None = None) -> FastAPI:
         user = name_of(data.username)
         try:
             async with hashing:
+                device = request.headers.get("x-mesh-platform", "unknown")
+                if device not in ("Windows", "Darwin", "Linux"):
+                    device = "unknown"
                 token = await run_in_threadpool(
-                    app.state.store.login, user, data.password
+                    app.state.store.login, user, data.password, device
                 )
         except StoreError as error:
             raise HTTPException(401, str(error)) from error
@@ -225,6 +228,27 @@ def create_app(database_url: str | None = None) -> FastAPI:
         for expired in [key for key, (_, until) in presence.items() if until <= now]:
             del presence[expired]
         presence[token] = (user, now + 25)
+
+    @app.get("/v1/devices")
+    async def devices(authorization: str | None = Header(default=None)):
+        user, token = await authenticate(authorization)
+        return await run_in_threadpool(app.state.store.devices, user, token)
+
+    @app.post("/v1/devices/{identifier}/revoke")
+    async def revoke(identifier: str, authorization: str | None = Header(default=None)):
+        nonlocal permission_version
+        user, token = await authenticate(authorization)
+        if not await run_in_threadpool(
+            app.state.store.revoke_device, user, token, identifier
+        ):
+            raise HTTPException(404, "Other session not found.")
+        permission_version += 1
+        from mesh.cloud.store import digest
+
+        for key in list(presence):
+            if digest(digest(key))[:20] == identifier:
+                presence.pop(key, None)
+        return {"status": "revoked"}
 
     @app.post("/v1/logout-others")
     async def logout_others(

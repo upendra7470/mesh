@@ -97,6 +97,20 @@ def run_cloud(args: Namespace) -> None:
         return
 
     with signed_in(api, name, password):
+        if args.action == "devices":
+            from datetime import datetime
+
+            for item in api.call("devices"):
+                when = datetime.fromtimestamp(item["login"])
+                label = "current" if item["current"] else item["id"]
+                print(visible(f"{label} · {item['device']} · {when:%Y-%m-%d %H:%M}"))
+            return
+        if args.action == "revoke":
+            if len(args.id) != 20 or any(c not in "0123456789abcdef" for c in args.id):
+                raise ChatError("Use a session ID from mesh cloud devices.")
+            api.call(f"devices/{args.id}/revoke", {})
+            print("Session revoked.")
+            return
         if args.action in {"backup", "restore"}:
             from mesh.cloud.recovery import backup, restore
 
