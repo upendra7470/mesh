@@ -2,6 +2,7 @@
 
 import asyncio
 import hmac
+import os
 import ssl
 import struct
 import tempfile
@@ -11,6 +12,7 @@ from pathlib import Path
 from websockets.asyncio.client import ClientConnection, connect
 
 from mesh.chat import ChatError
+from mesh.cloud.lan import LocalPath
 
 FRAME = struct.Struct("!I")
 MAX_TEXT = 4096
@@ -34,7 +36,10 @@ def peer_context(
     context = ssl.SSLContext(
         ssl.PROTOCOL_TLS_SERVER if server else ssl.PROTOCOL_TLS_CLIENT
     )
-    context.set_alpn_protocols(["mesh-delivery-1"])
+    protocols = ["mesh-delivery-1"]
+    if os.getenv("MESH_LAN_HANDOFF") == "1":
+        protocols.insert(0, "mesh-lan-delivery-1")
+    context.set_alpn_protocols(protocols)
     context.minimum_version = ssl.TLSVersion.TLSv1_3
     context.check_hostname = (
         False  # Peer identity is checked against the pinned certificate.
@@ -64,18 +69,20 @@ class EncryptedStream:
         self.outgoing = ssl.MemoryBIO()
         self.tls = context.wrap_bio(self.incoming, self.outgoing, server_side=server)
         self.buffer = bytearray()
+        self.lan: LocalPath | None = None
         self.delivery = False
         self.writing = asyncio.Lock()
 
     async def flush(self) -> None:
         while self.outgoing.pending:
-            await self.websocket.send(self.outgoing.read(16_384))
+            data = self.outgoing.read(16_384)
+            await self.websocket.send(await self.lan.route(data) if self.lan else data)
 
     async def feed(self) -> None:
         data = await self.websocket.recv()
         if not isinstance(data, bytes) or not data:
             raise ChatError("Invalid relay frame.")
-        self.incoming.write(data)
+        self.incoming.write(self.lan.resolve(data) if self.lan else data)
 
     async def handshake(self, expected_pin: str) -> None:
         async with asyncio.timeout(20):

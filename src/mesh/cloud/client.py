@@ -8,7 +8,7 @@ import re
 import socket
 import sqlite3
 import tempfile
-from contextlib import closing
+from contextlib import ExitStack, closing
 from hashlib import sha256
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -25,6 +25,7 @@ from mesh.chat import ChatError, host_context, terminal_line
 from mesh.cloud import transfers
 from mesh.cloud.delivery import Delivery, Outbox
 from mesh.cloud.history import History
+from mesh.cloud.lan import LocalPath
 from mesh.cloud.renewal import renew_if_due, validate_renewal
 from mesh.cloud.transport import (
     EncryptedStream,
@@ -246,6 +247,7 @@ async def chat(
     context = peer_context(directory, certificate, server=server, local_pem=api.renewed)
     scheme, rest = api.origin.split("://", 1)
     url = ("wss" if scheme == "https" else "ws") + f"://{rest}/v1/relay/{peer}"
+    resources = ExitStack()
     try:
         async with open_relay(url, api.token) as websocket:
             print(f"Waiting for {peer} to open this conversation…", flush=True)
@@ -270,7 +272,15 @@ async def chat(
                 verified = identity_pin or expected
                 pin(directory, peer, verified, verified)
             channel: EncryptedStream | Delivery = stream
-            if stream.tls.selected_alpn_protocol() == "mesh-delivery-1":
+            protocol = stream.tls.selected_alpn_protocol()
+            if protocol == "mesh-lan-delivery-1":
+                local = LocalPath()
+                resources.callback(local.close)
+                host = websocket.local_address[0]
+                await stream.send(await local.offer(host))
+                local.accept(host, await asyncio.wait_for(stream.receive(), 10))
+                stream.lan = local
+            if protocol in ("mesh-delivery-1", "mesh-lan-delivery-1"):
                 stream.delivery = True
                 channel = Delivery(
                     stream, Outbox(directory, peer, identity_pin or expected)
@@ -348,3 +358,5 @@ async def chat(
         raise ChatError(
             "Cloud chat failed. Check connectivity, contact approval, and peer identity."
         ) from error
+    finally:
+        resources.close()
