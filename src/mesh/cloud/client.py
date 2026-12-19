@@ -240,20 +240,58 @@ async def chat(
     tui: bool = False,
     verify_code: bool = False,
     identity_pin: str | None = None,
+    federated: bool = False,
 ) -> None:
     # Both clients choose the same complementary TLS roles without a host command.
     server = name < peer
-    context = peer_context(directory, certificate, server=server, local_pem=api.renewed)
+
     scheme, rest = api.origin.split("://", 1)
     url = ("wss" if scheme == "https" else "ws") + f"://{rest}/v1/relay/{peer}"
+    if federated:
+        url = url.replace("/v1/relay/", "/v1/cross/")
+        peer = "@" + peer
+        verify_code = True
     resources = ExitStack()
     try:
         async with open_relay(url, api.token) as websocket:
             print(f"Waiting for {peer} to open this conversation…", flush=True)
             if await asyncio.wait_for(websocket.recv(), 95) != "mesh-relay-v1":
                 raise ChatError("Unexpected relay protocol.")
+            if federated:
+                await websocket.send(
+                    json.dumps(
+                        [api.certificate, api.renewed or api.certificate]
+                    ).encode()
+                )
+                pair = json.loads(await asyncio.wait_for(websocket.recv(), 10))
+                if (
+                    not isinstance(pair, list)
+                    or len(pair) != 2
+                    or not all(isinstance(item, str) for item in pair)
+                ):
+                    raise ChatError("Invalid remote identity.")
+                original, certificate = pair
+                if original != certificate:
+                    validate_renewal(original, certificate)
+                identity_pin = fingerprint(original)
+                expected = fingerprint(certificate)
+                try:
+                    pin(directory, peer, identity_pin)
+                except UnverifiedContact:
+                    pass
+                server = fingerprint(api.certificate) < identity_pin
+            context = peer_context(
+                directory, certificate, server=server, local_pem=api.renewed
+            )
             stream = EncryptedStream(websocket, context, server=server)
             await stream.handshake(expected)
+            if federated:
+                await stream.send("mesh-cross-1 " + name + " " + peer[1:])
+                if (
+                    await asyncio.wait_for(stream.receive(), 10)
+                    != "mesh-cross-1 " + peer[1:] + " " + name
+                ):
+                    raise ChatError("Unexpected federation participant.")
             if verify_code:
                 print(f"Verification code: {stream.verification_code()}", flush=True)
                 print(

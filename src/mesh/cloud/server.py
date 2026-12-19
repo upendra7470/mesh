@@ -454,6 +454,9 @@ def create_app(database_url: str | None = None) -> FastAPI:
             except (RuntimeError, OSError):
                 pass  # The ASGI connection may already be closed.
 
+    from mesh.cloud.federation import install
+
+    install(app, authenticate, name_of)
     return app
 
 
