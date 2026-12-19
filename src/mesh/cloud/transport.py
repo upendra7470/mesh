@@ -34,6 +34,7 @@ def peer_context(
     context = ssl.SSLContext(
         ssl.PROTOCOL_TLS_SERVER if server else ssl.PROTOCOL_TLS_CLIENT
     )
+    context.set_alpn_protocols(["mesh-delivery-1"])
     context.minimum_version = ssl.TLSVersion.TLSv1_3
     context.check_hostname = (
         False  # Peer identity is checked against the pinned certificate.
@@ -63,6 +64,7 @@ class EncryptedStream:
         self.outgoing = ssl.MemoryBIO()
         self.tls = context.wrap_bio(self.incoming, self.outgoing, server_side=server)
         self.buffer = bytearray()
+        self.delivery = False
         self.writing = asyncio.Lock()
 
     async def flush(self) -> None:
@@ -103,7 +105,11 @@ class EncryptedStream:
 
     async def send(self, text: str) -> None:
         data = text.encode()
-        if not 0 < len(data) <= MAX_TEXT + int(text.startswith(ESCAPE)):
+        if (
+            not 0
+            < len(data)
+            <= MAX_TEXT + (33 if self.delivery else int(text.startswith(ESCAPE)))
+        ):
             raise ChatError("Messages must contain 1–4,096 UTF-8 bytes.")
         async with self.writing, asyncio.timeout(10):
             self.tls.write(FRAME.pack(len(data)) + data)
@@ -111,10 +117,10 @@ class EncryptedStream:
 
     async def receive(self) -> str:
         size = FRAME.unpack(await self.read_exactly(FRAME.size))[0]
-        if not 0 < size <= MAX_TEXT + 1:
+        if not 0 < size <= MAX_TEXT + (33 if self.delivery else 1):
             raise ChatError("Invalid encrypted message length.")
         text = (await self.read_exactly(size)).decode()
-        if size > MAX_TEXT and not text.startswith(ESCAPE):
+        if not self.delivery and size > MAX_TEXT and not text.startswith(ESCAPE):
             raise ChatError("Invalid encrypted message length.")
         return text
 

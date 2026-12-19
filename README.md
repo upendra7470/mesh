@@ -90,6 +90,16 @@ temporary relay address stops working, `mesh start` lets you enter the current
 address from your host. Check the new address before entering your password again.
 Mesh saves it only after sign-in and identity verification.
 
+### Send later
+
+In Contacts, type `/queue chintu Hello` for a previously verified contact who is offline.
+Mesh saves up to 100 pending texts per contact, encrypted with a key derived from
+your local identity. Both people must open the verified chat for delivery.
+The CLI and chatbox retry unacknowledged texts on reconnection. **Delivered** means
+the receiving app processed the text. Duplicate detection covers the last 4,096
+received message IDs. Files and direct offline chats use their existing protocols.
+Older clients can chat normally but cannot clear queued messages.
+
 ### Chat and file shortcuts
 
 | Action | Command |

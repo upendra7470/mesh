@@ -23,6 +23,7 @@ from websockets.exceptions import (
 
 from mesh.chat import ChatError, host_context, terminal_line
 from mesh.cloud import transfers
+from mesh.cloud.delivery import Delivery, Outbox
 from mesh.cloud.history import History
 from mesh.cloud.renewal import renew_if_due, validate_renewal
 from mesh.cloud.transport import (
@@ -268,10 +269,16 @@ async def chat(
                     raise ChatError("The other person did not approve verification.")
                 verified = identity_pin or expected
                 pin(directory, peer, verified, verified)
+            channel: EncryptedStream | Delivery = stream
+            if stream.tls.selected_alpn_protocol() == "mesh-delivery-1":
+                stream.delivery = True
+                channel = Delivery(
+                    stream, Outbox(directory, peer, identity_pin or expected)
+                )
             if tui:
                 from mesh.cloud.tui import ChatBox
 
-                box = ChatBox(peer, stream)
+                box = ChatBox(peer, channel)
                 await box.run_async()
                 if box.interrupted:
                     raise RelayUnavailable("Chatbox disconnected.")
@@ -289,10 +296,12 @@ async def chat(
 
             storage = tempfile.TemporaryDirectory()
             files = transfers.Files(
-                stream, Path(storage.name), lambda msg: print(visible(msg), flush=True)
+                channel, Path(storage.name), lambda msg: print(visible(msg), flush=True)
             )
 
             async def sending() -> None:
+                if isinstance(channel, Delivery):
+                    await channel.retry()
                 while line := await terminal_line():
                     message = line.rstrip("\r\n")
                     if message == "/quit":
@@ -303,13 +312,16 @@ async def chat(
                         if len(message.encode()) > 4096:
                             print("Message exceeds 4,096 UTF-8 bytes.", flush=True)
                             continue
-                        await stream.send(escape_text(message))
+                        if isinstance(channel, Delivery):
+                            await channel.send_text(message)
+                        else:
+                            await stream.send(escape_text(message))
                         if history:
                             history.append("You", message)
 
             async def receiving() -> None:
                 while True:
-                    message = await files.receive(await stream.receive())
+                    message = await files.receive(await channel.receive())
                     if message is None:
                         continue
                     if history:
