@@ -287,3 +287,15 @@ before accepting. The partner's identity has a separate pin from a local
 contact of the same name. Each server sees routing metadata and certificates.
 Passwords and user tokens stay on the home relay. This prototype pairs two
 operators, requires both users to opt in, and has no public directory.
+
+### Release checks and local benchmark
+
+The tag workflow stages a draft with checksums and GitHub build attestations.
+Verify a downloaded binary with `gh attestation verify FILE --repo upendra7470/mesh`.
+Platform code signing and notarization are separate publisher steps.
+
+Run `uv run --locked pytest -s -q tests/test_cloud.py -k concurrent_relay_load`
+to measure ordered bidirectional delivery on loopback. Set `MESH_LOAD_PAIRS`
+(1–6) and `MESH_LOAD_ROUNDS` (1–1,000) for larger samples. Timing includes
+TLS setup and excludes registration. Traced Python allocations exclude native
+library memory. These measurements describe a local test, not hosted capacity.

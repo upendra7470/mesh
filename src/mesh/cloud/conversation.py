@@ -62,3 +62,7 @@ class Conversation:
 def visible(text: str) -> str:
     """Keep remote terminal control sequences inert."""
     return "".join(char if char.isprintable() else " " for char in text)
+
+
+def session_command(text: str) -> bool:
+    return text.partition(" ")[0] in {"/search", "/edit", "/delete", "/react", "/reply"}

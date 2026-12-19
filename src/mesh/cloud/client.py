@@ -24,7 +24,7 @@ from websockets.exceptions import (
 
 from mesh.chat import ChatError, host_context, terminal_line
 from mesh.cloud import transfers
-from mesh.cloud.conversation import visible
+from mesh.cloud.conversation import session_command, visible
 from mesh.cloud.delivery import Delivery, Outbox
 from mesh.cloud.history import History
 from mesh.cloud.lan import LocalPath
@@ -377,6 +377,11 @@ async def chat(
                                 continue
                             await channel.send_text(message)
                         else:
+                            if session_command(message):
+                                print(
+                                    "This conversation requires an updated peer for message commands."
+                                )
+                                continue
                             await stream.send(escape_text(message))
                         if history:
                             history.append("You", message)
