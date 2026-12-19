@@ -1,5 +1,6 @@
 """Encrypted, device-local outbox for verified conversations."""
 
+import asyncio
 import os
 import re
 import secrets
@@ -104,6 +105,7 @@ class Delivery:
     def __init__(self, stream: EncryptedStream, outbox: Outbox):
         self.stream = stream
         self.outbox = outbox
+        self.offset: asyncio.Future[int] | None = None
         self.last = ""
         self.notify = lambda message: print(message, flush=True)
 
@@ -126,7 +128,17 @@ class Delivery:
             self.last = ""
         while True:
             frame = await self.stream.receive()
-            if frame.startswith(("Fmesh-transfer-v1:", "Fmesh-attachment-v1:")):
+            if (
+                frame.startswith("R")
+                and self.offset
+                and not self.offset.done()
+                and frame[1:].isdecimal()
+            ):
+                self.offset.set_result(int(frame[1:]))
+                continue
+            if frame.startswith(
+                ("Fmesh-transfer-v2:", "Fmesh-transfer-v1:", "Fmesh-attachment-v1:")
+            ):
                 return frame[1:]
             kind, mid, text = frame[:1], frame[1:33], frame[33:]
             if not re.fullmatch("[0-9a-f]{32}", mid):

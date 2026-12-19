@@ -21,7 +21,9 @@ ESCAPE = "\x00"
 
 def escape_text(text: str) -> str:
     """Distinguish literal chat text from attachment and transfer frames."""
-    if text.startswith((ESCAPE, "mesh-transfer-v1:", "mesh-attachment-v1:")):
+    if text.startswith(
+        (ESCAPE, "mesh-transfer-v2:", "mesh-transfer-v1:", "mesh-attachment-v1:")
+    ):
         return ESCAPE + text
     return text
 
@@ -36,9 +38,9 @@ def peer_context(
     context = ssl.SSLContext(
         ssl.PROTOCOL_TLS_SERVER if server else ssl.PROTOCOL_TLS_CLIENT
     )
-    protocols = ["mesh-delivery-1"]
+    protocols = ["mesh-delivery-2", "mesh-delivery-1"]
     if os.getenv("MESH_LAN_HANDOFF") == "1":
-        protocols.insert(0, "mesh-lan-delivery-1")
+        protocols[:0] = ["mesh-lan-delivery-2", "mesh-lan-delivery-1"]
     context.set_alpn_protocols(protocols)
     context.minimum_version = ssl.TLSVersion.TLSv1_3
     context.check_hostname = (
@@ -71,6 +73,7 @@ class EncryptedStream:
         self.buffer = bytearray()
         self.lan: LocalPath | None = None
         self.delivery = False
+        self.resume = False
         self.writing = asyncio.Lock()
 
     async def flush(self) -> None:

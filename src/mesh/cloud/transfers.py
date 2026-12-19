@@ -12,6 +12,7 @@ from typing import Protocol
 
 from mesh.cloud.attachments import PREFIX as ATTACHMENT
 from mesh.cloud.attachments import decode_file, encode_file
+from mesh.cloud.delivery import Delivery
 from mesh.cloud.transport import ESCAPE
 
 
@@ -109,7 +110,12 @@ class Files:
                 self.pending.unlink()
                 self.notify("Saved attachment.")
             elif command == "/file":
-                await send_file(path, self.stream, self.notify)
+                if isinstance(self.stream, Delivery) and self.stream.stream.resume:
+                    from mesh.cloud.resume import upload
+
+                    await upload(path, self.stream, self.notify)
+                else:
+                    await send_file(path, self.stream, self.notify)
             else:
                 await self.stream.send(encode_file(path))
                 self.notify("Sent attachment.")
@@ -120,7 +126,18 @@ class Files:
         return True
 
     async def receive(self, message: str) -> str | None:
-        if message.startswith(PREFIX):
+        if (
+            isinstance(self.stream, Delivery)
+            and self.stream.stream.resume
+            and message.startswith("mesh-transfer-v2:")
+        ):
+            from mesh.cloud.resume import download
+
+            async with asyncio.timeout(600):
+                filename = await download(
+                    message, self.stream, self.pending, self.notify
+                )
+        elif message.startswith(PREFIX):
             try:
                 parse_header(message)
             except ValueError:
