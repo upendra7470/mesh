@@ -241,6 +241,11 @@ async def cloud_lobby(api: API, name: str, *, nearby: bool = False) -> bool:
             continue
 
         try:
+            if selection.startswith(("/room ", "/invite ")):
+                from mesh.cloud.rooms import room_command
+
+                await room_command(api, directory, name, selection)
+                continue
             if selection.startswith("/queue "):
                 user, _, text = selection[7:].partition(" ")
                 peer = normalize(user.removeprefix("@"))

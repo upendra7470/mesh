@@ -220,3 +220,12 @@ local route stops responding, the complete record travels through the relay.
 Mesh retries the local path after ten seconds. Changing IP requires reconnecting.
 The relay still provides ordering and must stay connected. For completely
 disconnected networks use `mesh start --offline`.
+
+### Private rooms
+
+Everyone must first verify each other in one-to-one chats. At Contacts, use
+`/invite study bob cara` to queue invitations for your next chats with Bob
+and Cara. Each person, including the inviter Alice, enters
+`/room study alice bob cara`. Everyone sees the roster and joins explicitly.
+Rooms use separate pinned TLS links for each pair, require an updated relay,
+and support 3–8 simultaneous members. Rooms close when a member leaves.
