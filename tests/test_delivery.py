@@ -52,3 +52,21 @@ def test_retry_duplicate_and_ack(tmp_path):
         assert Outbox(tmp_path, "bob", "pin").received("a" * 32)
 
     asyncio.run(exchange())
+
+
+def test_conversation_enforces_authorship():
+    from mesh.cloud.conversation import Conversation
+
+    chat = Conversation()
+    chat.add("abc", "Hello", mine=True)
+    chat.add("def", "world", mine=False)
+    assert chat.match("a") == "abc"
+    with pytest.raises(ValueError):
+        chat.apply("E", "abc", "forged", mine=False)
+    chat.apply("E", "abc", "నమస్కారం", mine=True)
+    chat.apply("R", "abc", "🎉", mine=False)
+    assert "🎉" in chat.search("నమ")[0]
+    with pytest.raises(ValueError):
+        chat.apply("D", "def", "", mine=True)
+    chat.apply("D", "abc", "", mine=True)
+    assert chat.search("నమ") == []

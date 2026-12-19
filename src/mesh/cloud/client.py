@@ -24,6 +24,7 @@ from websockets.exceptions import (
 
 from mesh.chat import ChatError, host_context, terminal_line
 from mesh.cloud import transfers
+from mesh.cloud.conversation import visible
 from mesh.cloud.delivery import Delivery, Outbox
 from mesh.cloud.history import History
 from mesh.cloud.lan import LocalPath
@@ -77,11 +78,6 @@ def server_url(raw: str) -> str:
             "Use HTTPS. Plain HTTP is available only on loopback for development."
         )
     return raw.rstrip("/")
-
-
-def visible(text: str) -> str:
-    """Keep remote terminal control sequences inert."""
-    return "".join(char if char.isprintable() else " " for char in text)
 
 
 class RelayUnavailable(ChatError):
@@ -276,7 +272,11 @@ async def chat(
                 pin(directory, peer, verified, verified)
             channel: EncryptedStream | Delivery = stream
             protocol = stream.tls.selected_alpn_protocol()
-            if protocol in ("mesh-lan-delivery-1", "mesh-lan-delivery-2"):
+            if protocol in (
+                "mesh-lan-delivery-1",
+                "mesh-lan-delivery-2",
+                "mesh-lan-delivery-3",
+            ):
                 local = LocalPath()
                 resources.callback(local.close)
                 host = websocket.local_address[0]
@@ -284,13 +284,16 @@ async def chat(
                 local.accept(host, await asyncio.wait_for(stream.receive(), 10))
                 stream.lan = local
             if protocol in (
+                "mesh-delivery-3",
+                "mesh-lan-delivery-3",
                 "mesh-delivery-1",
                 "mesh-lan-delivery-1",
                 "mesh-delivery-2",
                 "mesh-lan-delivery-2",
             ):
                 stream.delivery = True
-                stream.resume = protocol.endswith("-2")
+                stream.resume = protocol.endswith(("-2", "-3"))
+                stream.actions = protocol.endswith("-3")
                 channel = Delivery(
                     stream, Outbox(directory, peer, identity_pin or expected)
                 )
@@ -332,6 +335,8 @@ async def chat(
                             print("Message exceeds 4,096 UTF-8 bytes.", flush=True)
                             continue
                         if isinstance(channel, Delivery):
+                            if await channel.command(message):
+                                continue
                             await channel.send_text(message)
                         else:
                             await stream.send(escape_text(message))

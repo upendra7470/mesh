@@ -38,9 +38,13 @@ def peer_context(
     context = ssl.SSLContext(
         ssl.PROTOCOL_TLS_SERVER if server else ssl.PROTOCOL_TLS_CLIENT
     )
-    protocols = ["mesh-delivery-2", "mesh-delivery-1"]
+    protocols = ["mesh-delivery-3", "mesh-delivery-2", "mesh-delivery-1"]
     if os.getenv("MESH_LAN_HANDOFF") == "1":
-        protocols[:0] = ["mesh-lan-delivery-2", "mesh-lan-delivery-1"]
+        protocols[:0] = [
+            "mesh-lan-delivery-3",
+            "mesh-lan-delivery-2",
+            "mesh-lan-delivery-1",
+        ]
     context.set_alpn_protocols(protocols)
     context.minimum_version = ssl.TLSVersion.TLSv1_3
     context.check_hostname = (
@@ -73,6 +77,7 @@ class EncryptedStream:
         self.buffer = bytearray()
         self.lan: LocalPath | None = None
         self.delivery = False
+        self.actions = False
         self.resume = False
         self.writing = asyncio.Lock()
 
