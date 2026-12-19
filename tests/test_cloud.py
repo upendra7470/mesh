@@ -862,3 +862,32 @@ def test_revoke_only_owned_device(cloud_url, tmp_path):
     with pytest.raises(ChatError):
         second.call("contacts")
     assert len(first.call("devices")) == 1
+
+
+def test_chatbox_shortcuts_preserve_draft():
+    from unittest.mock import AsyncMock
+
+    from textual.widgets import Input
+
+    from mesh.cloud.tui import ChatBox
+
+    async def run():
+        stream = AsyncMock()
+        messages: asyncio.Queue[str] = asyncio.Queue()
+        stream.receive = messages.get
+        box = ChatBox("alice", stream)
+        async with box.run_test() as pilot:
+            field = box.query_one(Input)
+            field.value = "draft"
+            await pilot.press("f3")
+            assert field.value == "draft"
+            field.value = ""
+            original = box.theme
+            alerts = box.alerts
+            await pilot.press("f2", "f3", "f4")
+            assert field.value == "/search "
+            assert box.theme != original
+            assert box.alerts != alerts
+            await pilot.press("ctrl+q")
+
+    asyncio.run(run())
