@@ -242,7 +242,7 @@ jobs:
 
       - name: Upload peer result
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: mesh-result-${{ github.run_attempt }}-${{ matrix.pair }}-${{ matrix.role }}
           path: mesh-platform-result.json
@@ -251,7 +251,7 @@ jobs:
 
       - name: Upload sanitized failure log
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: mesh-failure-${{ github.run_attempt }}-${{ matrix.pair }}-${{ matrix.role }}
           path: mesh-live.log

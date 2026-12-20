@@ -52,7 +52,9 @@ def sign_in(accounts: Accounts) -> str:
     return accounts.authenticate(*read_credentials())
 
 
-def start_chat(lan: bool, local: bool, offline: bool = False) -> None:
+def start_chat(
+    lan: bool, local: bool, offline: bool = False, *, inbox=False, remember=False
+) -> None:
     accounts = Accounts(config_dir())
     if lan or local or offline:
         username = sign_in(accounts)
@@ -62,6 +64,13 @@ def start_chat(lan: bool, local: bool, offline: bool = False) -> None:
         api = configured_api()
         if api.origin != DEFAULT_RELAY:
             print(f"Signing in through {api.origin}")
+        if inbox:
+            from mesh.cloud.client import RelayUnavailable
+            from mesh.core.session import resume
+
+            with suppress(RelayUnavailable):
+                if resume(api):
+                    return
         username, password = read_credentials()
         local_login = False
         if accounts.exists(username):
@@ -155,11 +164,17 @@ def start_chat(lan: bool, local: bool, offline: bool = False) -> None:
             print(f"Online sign-in unavailable ({error}). Looking for nearby users.")
         else:
             try:
+                if inbox:
+                    from mesh.core.session import launch
+
+                    if launch(api, username, remember and not temporary_backup):
+                        return
                 if not asyncio.run(cloud_lobby(api, username, nearby=local_login)):
                     return
             finally:
                 with suppress(ChatError):
-                    api.logout()
+                    if api.token:
+                        api.logout()
 
     if lan:
         asyncio.run(lan_lobby(username))
@@ -181,6 +196,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--version", action="version", version="%(prog)s " + version("mesh-lan")
     )
     commands = parser.add_subparsers(dest="command", metavar="COMMAND")
+    inbox = commands.add_parser("inbox", help="Open the encrypted inbox.")
+    inbox.add_argument(
+        "--remember",
+        action="store_true",
+        help="Save the expiring session in the system keychain.",
+    )
+    link = commands.add_parser("link", help="Show an encrypted identity QR code.")
+    link.add_argument("--join", action="store_true", help="Restore a scanned identity.")
     commands.add_parser("doctor", help="Check installation and relay readiness.")
     commands.add_parser("logout", help="Sign out all online sessions for your account.")
     commands.add_parser(
@@ -277,13 +300,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "logout":
         args = parser.parse_args(["cloud", "logout-others"])
     if args.command is None:
-        args = parser.parse_args(["start"])
+        args = parser.parse_args(
+            ["inbox" if sys.stdin.isatty() and sys.stdout.isatty() else "start"]
+        )
     if args.command == "cloud" and args.action is None:
         args.show_cloud_help()
         return 0
 
     try:
         match args.command:
+            case "inbox":
+                start_chat(False, False, inbox=True, remember=args.remember)
+            case "link":
+                from mesh.security.link import link_device
+
+                link_device(args.join)
             case "doctor":
                 from mesh.doctor import diagnose
 

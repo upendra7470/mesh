@@ -256,8 +256,11 @@ async def cloud_lobby(api: API, name: str, *, nearby: bool = False) -> bool:
 
         try:
             if selection.startswith("/cross "):
-                peer = normalize(selection[7:])
-                await chat(api, name, peer, directory, "", "", federated=True)
+                target, _, route = selection[7:].partition("@")
+                peer = normalize(target)
+                await chat(
+                    api, name, peer, directory, "", "", federated=True, route=route
+                )
                 continue
             if selection.startswith(("/room ", "/invite ")):
                 from mesh.cloud.rooms import room_command

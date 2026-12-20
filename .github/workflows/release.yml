@@ -5,6 +5,8 @@ on:
       - '.github/workflows/release.yml'
       - 'src/mesh/update.py'
       - 'scripts/check_release.py'
+      - 'scripts/package_channels.py'
+      - 'tests/check_binary.py'
       - 'pyproject.toml'
   workflow_dispatch:
   push:
@@ -38,12 +40,13 @@ jobs:
           fi
           "$binary" --help
           "$binary" update --help
+          uv run --locked python tests/check_binary.py "$binary"
           asset="dist/mesh-$RUNNER_OS-$RUNNER_ARCH${binary#dist/mesh}"
           mv "$binary" "$asset"
           uv run --locked python scripts/check_release.py "$asset"
       - if: runner.os == 'Linux'
         run: uv build
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: mesh-${{ runner.os }}
           path: |
@@ -59,11 +62,15 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v8
         with:
           merge-multiple: true
           path: binaries
-      - run: cd binaries && sha256sum mesh* > SHA256SUMS
+      - name: Prepare portable package manifests and Debian installer
+        if: "!contains(github.ref_name, '-')"
+        run: python3 scripts/package_channels.py binaries "$GITHUB_REF_NAME"
+      - run: cd binaries && sha256sum * > SHA256SUMS
       - name: Attest release files
         uses: actions/attest@v4
         with:
