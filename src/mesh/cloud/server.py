@@ -310,7 +310,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
     async def certificate(
         peer: str, authorization: str | None = Header(default=None)
     ) -> dict[str, str]:
-        user, _ = await authenticate(authorization)
+        user, _ = await authenticate(authorization, active=False)
         peer = name_of(peer)
         if not await run_in_threadpool(app.state.store.allowed, user, peer):
             raise HTTPException(403, "Contact unavailable")
@@ -457,6 +457,9 @@ def create_app(database_url: str | None = None) -> FastAPI:
     from mesh.cloud.federation import install
 
     install(app, authenticate, name_of)
+    from mesh.relay import mail
+
+    mail.install(app, authenticate, name_of)
     return app
 
 
