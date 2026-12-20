@@ -74,7 +74,59 @@ mesh start
 
 Choose 12–128 characters for the default relay. Shorter nonblank passwords work locally. The hosted relay is preconfigured for chat across networks. Both people must use the same relay.
 
-### Connect with a friend
+### Encrypted inbox preview
+
+Run `mesh register` once, then **`mesh`** in an interactive terminal. Both people
+need an upgraded relay and must open their inbox once. Older relays open the live lobby.
+
+| Goal | How |
+| --- | --- |
+| Invite a friend | `/add chintu` · the other person types `/accept upendra` |
+| First conversation | Compare the eight digits independently. Both enter `/verify CODE` only if equal |
+| Switch chats | Esc → ↑ or ↓ → Enter · ● online · ○ offline · count = unread |
+| Search locally | `/search word` · F1 shows commands |
+| Remember a device | `mesh inbox --remember` saves an expiring token in a supported OS keychain |
+| End a session | `/logout` revokes it · Ctrl+Q keeps a remembered session |
+| Live chat or LAN only | `mesh start` or `mesh start --offline` |
+| Link a trusted computer | `mesh link` on the original · `mesh link --join` on a clean device |
+
+**Pending** means saved on this computer. Wait for **stored** before shutting
+down if your friend is offline. **Delivered** means their client acknowledged
+receipt. Local history stays encrypted. Linked devices can sync up to 30 days
+of encrypted records after verifying each contact. The relay purges expired
+rows on subsequent writes and allows 20,000 records per sender, including
+receipts, media chunks and signalling.
+
+**Device linking.** Sign into the same account on both computers. Use a
+separate transfer passphrase and a local QR reader that can enter text into
+the hidden prompt. The QR is a reusable encrypted backup. Keep it private.
+Revoking a session cannot erase a copied private key.
+
+**Privacy.** The account certificate signs the inbox key. The code is stable
+for a pair of identities. Long-lived libsodium boxes do not provide forward
+secrecy. The relay sees participants, timing and sizes. Protect local metadata
+and key files with OS access controls. Live chat uses fresh session codes.
+
+#### Groups, media and direct connections
+
+- The owner uses `/group lab bob chintu` to set the full member list.
+  Repeat with a shorter list to remove someone. Each change starts a new
+  membership epoch. `/groups` lists rooms and `/open upendra/lab` opens one.
+  All members must verify each other. Up to 12 people share the group via
+  individual encrypted messages. Offline members may have stale rosters until
+  they sync. Wait for roster changes to reach everyone before sending.
+- In a one-to-one inbox use `/record 5` for five seconds of WAV audio
+  (1–10 seconds, microphone and PortAudio required), or `/media PATH` for up to
+  192,000 bytes. `/preview` shows the latest incoming PNG/JPEG as text or WAV
+  duration. `/save NEW_PATH` saves without overwriting.
+- Set `MESH_DIRECT=1` on both devices to allow direct text over WebRTC.
+  This shares network candidates with verified peers. Without STUN, Mesh uses
+  local candidates. For NAT discovery set `MESH_STUN` to a trusted `stun:` URL.
+  Direct connectivity depends on network policy. The inbox still uses the
+  relay for signalling, synchronization and fallback. Run `mesh start --offline`
+  for disconnected networks.
+
+### Connect with a friend in live chat
 
 1. Both run `mesh start` and sign in. Mesh links the account to the configured relay on first sign-in.
 2. Type your friend's username to send a request. Your friend selects your name
@@ -144,7 +196,7 @@ flowchart TD
     F --> G["Encrypted conversation"]
 ```
 
-`mesh start --offline` skips both the relay and Tailscale. Direct messages are limited to 4,096 UTF-8 bytes. Online chat history is optional.
+`mesh start --offline` skips both the relay and Tailscale. Direct messages are limited to 4,096 UTF-8 bytes. Live chat history is optional. The inbox stores encrypted records.
 
 ## Connection modes
 
@@ -285,8 +337,21 @@ Each participant signs into their own relay and enters `/cross USERNAME` in
 Contacts for the other person. Compare the verification codes independently
 before accepting. The partner's identity has a separate pin from a local
 contact of the same name. Each server sees routing metadata and certificates.
-Passwords and user tokens stay on the home relay. This prototype pairs two
-operators, requires both users to opt in, and has no public directory.
+Passwords and user tokens stay on the home relay. Both users opt in.
+For multiple partners set `MESH_FEDERATION_ROUTES` to a JSON object keyed
+by a shared lowercase alias. Each entry needs a distinct random `key` as above.
+Only the connecting side sets `hub` to its partner's HTTPS origin.
+In the live lobby use `/cross bob@campus` for the campus route. Sessions and
+contact pins are scoped to that alias. There is no public directory or
+cross-relay mailbox replication.
+
+### Package channels
+
+Stable tagged builds prepare an Apple Silicon Homebrew formula, a Windows
+x64 portable WinGet manifest and an amd64 Debian package for local APT
+installation. These files need release review. Registry publication and a
+signed APT repository are separate operator steps. Use the GitHub install
+command above until a release is available.
 
 ### Release checks and local benchmark
 
