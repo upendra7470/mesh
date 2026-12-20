@@ -916,14 +916,25 @@ def test_relay_selection_checks_only_configured_origins(cloud_url, monkeypatch):
         backups(primary)
 
 
-def test_two_relay_verified_exchange(tmp_path, monkeypatch):
+@pytest.mark.parametrize("route", ["", "campus"])
+def test_two_relay_verified_exchange(tmp_path, monkeypatch, route):
+    import json
     from contextvars import ContextVar
 
     from mesh.cloud import client
 
     monkeypatch.setenv("MESH_FEDERATION_KEY", "a" * 48)
     monkeypatch.delenv("MESH_FEDERATION_HUB", raising=False)
+    if route:
+        monkeypatch.setenv(
+            "MESH_FEDERATION_ROUTES", json.dumps({route: {"key": "b" * 48}})
+        )
     with local_relay(tmp_path / "left") as left:
+        if route:
+            monkeypatch.setenv(
+                "MESH_FEDERATION_ROUTES",
+                json.dumps({route: {"key": "b" * 48, "hub": left}}),
+            )
         monkeypatch.setenv("MESH_FEDERATION_HUB", left)
         with local_relay(tmp_path / "right") as right:
             alice, _ = create_account(left, tmp_path / "alice", "alice")
@@ -972,7 +983,14 @@ def test_two_relay_verified_exchange(tmp_path, monkeypatch):
                 async def run_client(api, name, peer):
                     participant.set(name)
                     await client.chat(
-                        api, name, peer, tmp_path / name, "", "", federated=True
+                        api,
+                        name,
+                        peer,
+                        tmp_path / name,
+                        "",
+                        "",
+                        federated=True,
+                        route=route,
                     )
 
                 async with asyncio.timeout(20):

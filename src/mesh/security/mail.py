@@ -1,15 +1,18 @@
 """Derive a dedicated mailbox key and sign its public half with the account identity."""
 
-import base64, json
+import base64
+import json
 from hashlib import sha256
+
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-from nacl.public import Box, PrivateKey, PublicKey
 from nacl.exceptions import CryptoError
-from mesh.cloud.renewal import certificate
+from nacl.public import Box, PrivateKey, PublicKey
+
 from mesh.chat import ChatError
+from mesh.cloud.renewal import certificate
 
 
 def binding(name, public):

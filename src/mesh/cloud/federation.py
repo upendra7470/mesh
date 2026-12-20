@@ -2,6 +2,7 @@
 
 import asyncio
 import hmac
+import json
 import os
 import re
 from contextlib import suppress
@@ -15,21 +16,36 @@ from mesh.cloud.transport import open_relay
 
 
 def install(app: FastAPI, authenticate, name_of):
-    secret = os.getenv("MESH_FEDERATION_KEY", "")
-    if not secret:
-        return
+    routes = json.loads(os.getenv("MESH_FEDERATION_ROUTES", "{}"))
+    if secret := os.getenv("MESH_FEDERATION_KEY", ""):
+        routes[""] = {"key": secret, "hub": os.getenv("MESH_FEDERATION_HUB", "")}
+    used = set()
+    for alias, route in routes.items():
+        if alias and not re.fullmatch("[a-z0-9_-]{1,32}", alias):
+            raise ValueError("Invalid federation alias")
+        if route["key"] in used:
+            raise ValueError("Use independent federation credentials")
+        used.add(route["key"])
+        install_route(
+            app, authenticate, name_of, alias, route["key"], route.get("hub", "")
+        )
+
+
+def install_route(
+    app: FastAPI, authenticate, name_of, alias: str, secret: str, partner: str
+):
+    prefix = "/v1/cross/" + (alias + "/" if alias else "")
     if not re.fullmatch(r"[a-zA-Z0-9_-]{43,128}", secret):
         raise ValueError(
             "Use a random URL-safe federation key of at least 43 characters."
         )
-    partner = os.getenv("MESH_FEDERATION_HUB", "")
     if partner:
         partner = server_url(partner).replace("http", "ws", 1)
     offers: dict[tuple[str, str, bool], tuple[WebSocket, asyncio.Event]] = {}
     waiting: dict[tuple[str, str, bool], asyncio.Future[WebSocket]] = {}
     active: set[tuple[str, bool]] = set()
 
-    @app.websocket("/v1/cross/{peer}")
+    @app.websocket(prefix + "{peer}")
     async def cross(socket: WebSocket, peer: str):
         remote = socket.query_params.get("from")
         external = remote is not None
@@ -85,7 +101,7 @@ def install(app: FastAPI, authenticate, name_of):
         async def route():
             if partner:
                 async with open_relay(
-                    f"{partner}/v1/cross/{peer}?from={user}", secret
+                    f"{partner}{prefix}{peer}?from={user}", secret
                 ) as upstream:
                     if await asyncio.wait_for(upstream.recv(), 95) != "mesh-relay-v1":
                         raise ConnectionError("Unknown partner")

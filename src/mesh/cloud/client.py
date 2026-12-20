@@ -241,15 +241,18 @@ async def chat(
     verify_code: bool = False,
     identity_pin: str | None = None,
     federated: bool = False,
+    route: str = "",
 ) -> None:
     # Both clients choose the same complementary TLS roles without a host command.
     server = name < peer
+    remote_name = peer
 
     scheme, rest = api.origin.split("://", 1)
     url = ("wss" if scheme == "https" else "ws") + f"://{rest}/v1/relay/{peer}"
     if federated:
-        url = url.replace("/v1/relay/", "/v1/cross/")
-        peer = "@" + peer
+        prefix = normalize(route) + "/" if route else ""
+        url = url.replace("/v1/relay/", "/v1/cross/" + prefix)
+        peer = "@" + prefix + peer
         verify_code = True
     resources = ExitStack()
     try:
@@ -286,10 +289,10 @@ async def chat(
             stream = EncryptedStream(websocket, context, server=server)
             await stream.handshake(expected)
             if federated:
-                await stream.send("mesh-cross-1 " + name + " " + peer[1:])
+                await stream.send("mesh-cross-1 " + name + " " + remote_name)
                 if (
                     await asyncio.wait_for(stream.receive(), 10)
-                    != "mesh-cross-1 " + peer[1:] + " " + name
+                    != "mesh-cross-1 " + remote_name + " " + name
                 ):
                     raise ChatError("Unexpected federation participant.")
             if verify_code:

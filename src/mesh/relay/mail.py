@@ -1,13 +1,15 @@
 """Store opaque envelopes only for mutually accepted contacts."""
 
 import time
+
 import sqlalchemy as sql
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
-from mesh.cloud.store import metadata, Store
-from mesh.security.mail import verify
+
 from mesh.chat import ChatError
+from mesh.cloud.store import Store, metadata
+from mesh.security.mail import verify
 
 keys = sql.Table(
     "mail_keys",
