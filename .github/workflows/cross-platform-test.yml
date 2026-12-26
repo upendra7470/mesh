@@ -21,7 +21,7 @@ jobs:
       MESH_NAME: mesh-${{ matrix.side }}-${{ github.run_id }}-${{ github.run_attempt }}
       MESH_PEER_NAME: mesh-${{ matrix.peer }}-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@v7
