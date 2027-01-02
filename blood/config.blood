@@ -1,0 +1,42 @@
+namespace mesh.config
+
+@derive(Copy)
+pub enum Platform { MacOS, Windows, Linux }
+
+@derive(Copy)
+pub enum Error { HomeUnavailable, UnsupportedHomeExpansion }
+
+pub fn resolve(platform: Platform, home: str, override: str, local_app_data: str, xdg_config: str) -> str fails { Error } {
+    let flavor: std.path.PathFlavor = if platform is .Windows { .Windows } else { .Posix }
+    if !override.is_empty() {
+        if override == "~" { return home.clone() }
+        if override.starts_with("~/") || ((platform is .Windows) && override.starts_with("~\\")) {
+            return std.path.join_in(flavor, home, override[2..override.len()].clone())
+        }
+        // Named-user expansion requires an OS account database. Do not silently
+        // redirect an account to the wrong folder.
+        if override.starts_with("~") { fail .UnsupportedHomeExpansion }
+        return override.clone()
+    }
+    match platform {
+        .MacOS => std.path.join(home, "Library/Application Support/Mesh"),
+        .Windows => {
+            let base = if local_app_data.is_empty() { std.path.join_in(.Windows, home, "AppData\\Local") } else { local_app_data.clone() }
+            std.path.join_in(.Windows, base, "Mesh")
+        },
+        .Linux => {
+            let base = if std.path.OsPath.from_str(xdg_config).is_absolute_in(.Posix) {
+                xdg_config.clone()
+            } else {
+                std.path.join(home, ".config")
+            }
+            std.path.join(base, "mesh")
+        },
+    }
+}
+
+pub fn config_dir(platform: Platform) -> str needs { std.sys.Env } fails { Error } {
+    let flavor: std.path.PathFlavor = if platform is .Windows { .Windows } else { .Posix }
+    let home = std.sys.home_dir_for(flavor) ?? { fail .HomeUnavailable }
+    resolve(platform, home, std.sys.Env.var("MESH_HOME") ?? "", std.sys.Env.var("LOCALAPPDATA") ?? "", std.sys.Env.var("XDG_CONFIG_HOME") ?? "")?
+}

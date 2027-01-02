@@ -364,3 +364,10 @@ to measure ordered bidirectional delivery on loopback. Set `MESH_LOAD_PAIRS`
 (1–6) and `MESH_LOAD_ROUNDS` (1–1,000) for larger samples. Timing includes
 TLS setup and excludes registration. Traced Python allocations exclude native
 library memory. These measurements describe a local test, not hosted capacity.
+
+## Blood migration (experimental)
+
+A staged native-language port is in progress in [`blood/`](blood/).
+See the [migration guide](docs/blood-migration.md) for compiler setup, tested
+modules, and the remaining compatibility work. The existing Python commands,
+installation and encrypted chat client are still the supported application.

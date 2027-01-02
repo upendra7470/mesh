@@ -1,0 +1,65 @@
+namespace mesh.delivery
+
+@derive(Copy)
+pub enum Error { InvalidIdentifier, InvalidFrame }
+
+pub enum Frame {
+    Message { id: str, text: str },
+    Ack { id: str },
+    Action { code: str, id: str, text: str },
+    File { text: str },
+    Offset { value: u64 },
+}
+
+pub fn valid_id(id: str) -> bool {
+    if id.len() != 32 { return false }
+    for b in std.bytes.of_str(id) {
+        if !std.text.is_ascii_digit(b) && !(b >= 'a' && b <= 'f') { return false }
+    }
+    true
+}
+
+// Parse an authenticated plaintext frame only. The caller still owns receipt
+// persistence, duplicate detection, authorship checks, and TLS authentication.
+pub fn parse(frame: str, actions: bool, awaiting_offset: bool) -> Frame fails { Error } {
+    if awaiting_offset && frame.starts_with("R") && frame.len() >= 2 && frame.len() <= 9 {
+        let decimal = frame[1..frame.len()]
+        let valid = true
+        for b in std.bytes.of_str(decimal) {
+            if !std.text.is_ascii_digit(b) { valid = false }
+        }
+        if valid {
+            let value = std.num.parse_u64(decimal) ?? { fail .InvalidFrame }
+            return .Offset { value }
+        }
+    }
+    if frame.starts_with("Fmesh-transfer-v2:") || frame.starts_with("Fmesh-transfer-v1:") || frame.starts_with("Fmesh-attachment-v1:") {
+        return .File { text: frame[1..frame.len()].clone() }
+    }
+    if frame.len() < 33 || !frame.is_char_boundary(1) || !frame.is_char_boundary(33) { fail .InvalidIdentifier }
+    let id = frame[1..33]
+    if !valid_id(id) { fail .InvalidIdentifier }
+    let code = frame[0..1]
+    let text = frame[33..frame.len()]
+    if actions && (code == "D" || code == "E" || code == "R") {
+        return .Action { code: code.clone(), id: id.clone(), text: text.clone() }
+    }
+    if code == "A" && text.is_empty() { return .Ack { id: id.clone() } }
+    if code == "M" && !text.is_empty() { return .Message { id: id.clone(), text: text.clone() } }
+    fail .InvalidFrame
+}
+
+pub fn message(id: str, text: str) -> str fails { Error } {
+    if !valid_id(id) { fail .InvalidIdentifier }
+    if text.is_empty() || text.len() > mesh.protocol.MAX_TEXT { fail .InvalidFrame }
+    "M$id$text"
+}
+
+pub fn acknowledge(id: str) -> str fails { Error } {
+    if !valid_id(id) { fail .InvalidIdentifier }
+    "A$id"
+}
+
+pub fn valid_resume_offset(size: u64, offset: u64) -> bool {
+    offset <= size && (offset == size || offset % mesh.attachments.CHUNK == 0)
+}
