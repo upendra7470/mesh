@@ -1,0 +1,40 @@
+namespace mesh.chat
+test "parse an invitation and reject malformed pins and ports" {
+    let pin = std.text.repeat("a",64)
+    let token = std.text.repeat("b",32)
+    let v = parse_invite("127.0.0.1:8765/$pin/$token")?
+    assert v.ip == "127.0.0.1"
+    assert v.port == 8765
+    assert v.pin.len() == 32
+    assert v.pin[0] == 170
+    assert v.token == token
+    for text in ["127.0.0.1:0/$pin/$token", "127.0.0.1:65536/$pin/$token", "127.0.0.1:42/ABC/$token", "0.0.0.0:42/$pin/$token", "127.0.0.1:42/$pin/%bad"] {
+        let v: Option<Invite> = try parse_invite(text)
+        assert v.is_none()
+    }
+}
+
+test "terminal rendering strips control and unicode format characters" {
+    assert mesh.terminal_text.safe("Hello\u{001b}\u{0007}\u{202e}🙂") == "Hello   🙂"
+    assert mesh.terminal_text.safe("తెలుగు") == "తెలుగు"
+}
+
+test "usernames and password constraints" {
+    assert mesh.accounts.valid_username("User_123-a")
+    assert !mesh.accounts.valid_username("u🙂")
+    assert !mesh.accounts.valid_username("")
+    assert !mesh.accounts.valid_password(" \t")
+    assert mesh.accounts.valid_password("a")
+    assert mesh.accounts.valid_password(std.text.repeat("🙂",128))
+    assert !mesh.accounts.valid_password(std.text.repeat("🙂",129))
+}
+
+test "only Tailscale and private IPv4 routes are accepted" {
+    assert mesh.direct.address("100.64.0.1",true)? == "100.64.0.1"
+    assert mesh.direct.address("127.0.0.1",false)? == "127.0.0.1"
+    assert mesh.direct.address("192.168.1.1",false)? == "192.168.1.1"
+    let invalid: Option<str> = try mesh.direct.address("192.168.1.1",true)
+    assert invalid.is_none()
+    let public: Option<str> = try mesh.direct.address("8.8.8.8",false)
+    assert public.is_none()
+}

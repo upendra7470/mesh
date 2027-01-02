@@ -1,6 +1,6 @@
-# Mesh Blood migration (phase 1)
+# Mesh Blood migration (native client preview)
 
-This draft is **not a replacement Mesh client**. The supported Python application
+This draft is **not a full replacement Mesh client**. The supported Python application
 and deployment remain in place. The checked-in Blood package targets compiler
 **0.0.30**, the release available when the migration began. Blood is pre-alpha;
 Windows support is experimental and Intel macOS is cross-compile-only according
@@ -8,17 +8,19 @@ to the upstream [README](https://github.com/anomalyco/blood/tree/v0.0.30).
 
 ## Run the native code
 
-Install the [pinned Blood toolchain](https://github.com/anomalyco/blood/releases/tag/v0.0.30)
+Install OpenSSL 3 and SQLite development libraries, the [pinned Blood toolchain](https://github.com/anomalyco/blood/releases/tag/v0.0.30)
 and Clang 16+ on Linux, or Clang 18+/Apple Clang 17+ on Apple Silicon macOS.
 
 ```sh
 cd blood
 blood check
 blood test --engine native
-blood build -o mesh-platform-matrix
+blood build mesh.platform_matrix.main -o mesh-platform-matrix
+blood build -o mesh-native
+bash ../scripts/test_blood_client.sh "$PWD/mesh-native"
 ```
 
-The native executable provides the four commands previously provided by
+The separate matrix executable provides the four commands previously provided by
 `scripts/platform_matrix.py`: `plan [selection]`, `route`, `result`, and
 `summary [selection]`. It works with the same GitHub Actions environment
 variables and artifact filenames. Two Linux-only workflow jobs now use the
@@ -38,14 +40,32 @@ MESH_MATRIX_BINARY="$PWD/blood/mesh-platform-matrix" uv run --locked pytest test
 | `scripts/platform_matrix.py` | `blood/platform_matrix.blood` | Native Linux executable; planner and summary adopted in full-platform workflow |
 | `src/mesh/config.py` | `blood/config.blood` | Platform and environment path rules; named-user tilde expansion explicitly unsupported |
 | `src/mesh/cloud/attachments.py` | `blood/attachments.blood` | Small attachment encoding, decoding and bounded regular-file reads |
-| `src/mesh/chat.py`, `src/mesh/cloud/transport.py`, `src/mesh/cloud/conversation.py` | `blood/protocol.blood` | Direct line frames, encrypted transport **plaintext** format, escaping, IPv4 and command validation; no socket/TLS implementation |
+| `src/mesh/chat.py`, `src/mesh/cloud/transport.py`, `src/mesh/cloud/conversation.py` | `blood/protocol.blood` | Direct line frames, encrypted transport **plaintext** format, escaping, IPv4 and command validation; direct TLS invite chat in `blood/chat.blood`; cloud transport not yet ported |
 | `src/mesh/cloud/transfers.py` | `blood/attachments.blood` | Transfer metadata only |
 | `src/mesh/cloud/delivery.py`, `src/mesh/cloud/resume.py` | `blood/delivery.blood` | Delivery identifiers, plaintext frames, resume offset bounds; not encrypted persistence or acknowledgements |
 
-The Blood library modules other than the matrix utility are **not yet connected to
-the shipped client**. They form a tested foundation rather than an alternative
-insecure transport. Blood's lint reports unwired exports for those modules; the
-warning is intentional at this stage.
+The native client now connects direct-chat modules to a CLI. Other library
+modules are not yet wired to the shipped client. Cloud transport, delivery and
+attachment formats are still a tested foundation, not an operational relay.
+
+### Native client preview
+
+`mesh-native chat --bind 127.0.0.1 --port 0` prints an invite, and
+`mesh-native join` accepts that invite on standard input. Local account and
+profile commands use compatible SQLite databases and OpenSSL scrypt parameters.
+Direct `offline` and `online` modes require an explicit host address when
+hosting. The two sides must confirm the same TLS verification code before
+exchanging usernames or messages.
+
+Local Linux validation: 27 Blood tests, native end-to-end script covering
+certificate and invitation rejection, local accounts, profile UUID persistence,
+message exchange and session verification; native/Python interoperability in
+both directions for invite and offline chat. The native client runs without a
+Python interpreter. The C adapter uses OpenSSL and SQLite; no new cryptographic
+primitives were implemented. macOS and Windows are not yet validated. The
+serial accept/read and input loops are preview limitations; timeouts, concurrent
+acceptance, full command flags, automatic interface discovery, and independent
+security review remain necessary before production use.
 
 The attachment codec uses strict canonical RFC 4648 base64 (stricter than
 Python's `validate=True` for noncanonical pad bits). The delivery offset parser
@@ -63,8 +83,8 @@ the following are implemented and verified.
 
 | Subsystem | Source areas | Native implementation direction and required validation |
 | --- | --- | --- |
-| CLI and local auth | `cli.py`, `accounts.py`, `identity.py`, `__main__.py`, `config.py` | Preserve every argparse command/flag, all existing account/profile SQLite schemas, scrypt parameters, password bounds and native prompt handling. Use audited compatible KDF binding; test upgrade and concurrent registration. |
-| Direct/LAN/Tailscale | `chat.py`, `discovery.py`, `hybrid.py`, `lobby.py`, `offline.py`, `online.py`, `network/direct.py` | Blood sockets/tasks plus native mDNS/interface enumeration bindings; preserve presence protocol, trust/pins, discovery, timeouts, framing, routes and WebRTC. |
+| CLI and local auth (basic native implementation present) | `cli.py`, `accounts.py`, `identity.py`, `__main__.py`, `config.py` | Preserve every argparse command/flag, all existing account/profile SQLite schemas, scrypt parameters, password bounds and native prompt handling. Use audited compatible KDF binding; test upgrade and concurrent registration. |
+| Direct/LAN/Tailscale (explicit IP working locally) | `chat.py`, `discovery.py`, `hybrid.py`, `lobby.py`, `offline.py`, `online.py`, `network/direct.py` | Blood sockets/tasks plus native mDNS/interface enumeration bindings; preserve presence protocol, trust/pins, discovery, timeouts, framing, routes and WebRTC. |
 | Cloud application and relay | `cloud/cli.py`, `cloud/client.py`, `cloud/server.py`, `cloud/store.py`, `cloud/federation.py`, `cloud/routes.py`, `cloud/rooms.py`, `cloud/lan.py`, `cloud/renewal.py` | Investigate Blood HTTP/WebSocket, SQL/PostgreSQL and TLS packages. Keep API routes, session semantics, federated routing, authentication and migrations compatible. |
 | Secure live transport and persistence | `cloud/transport.py`, `cloud/delivery.py`, `cloud/history.py`, `cloud/recovery.py`, `cloud/resume.py`, `cloud/transfers.py`, `security/mail.py`, `security/link.py`, `storage/journal.py`, `relay/mail.py` | Preserve nested TLS 1.3 with mutual authentication and pinned certificates, ALPN, session verification, AES-GCM/HKDF formats, Argon2, libsodium boxes and encrypted journal compatibility. Do not replace these with unaudited primitives. |
 | Inbox and terminal UX | `core/session.py`, `messaging/inbox.py`, `messaging/groups.py`, `messaging/media.py`, `cloud/conversation.py`, `cloud/tui.py`, `ui/inbox.py` | Blood TUI package, OS-specific secure credential vault, QR/native media bindings. Preserve full Unicode search, sanitization, media bounds, group membership and encrypted inbox semantics. |

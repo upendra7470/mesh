@@ -1,0 +1,115 @@
+namespace mesh.accounts
+
+@derive(Copy)
+pub enum Error { Username, Password, Exists, Incorrect, Mismatch, Name, Input }
+
+pub fn valid_username(name: str) -> bool {
+    if name.len() == 0 || name.len() > 32 { return false }
+    for b in std.bytes.of_str(name) {
+        if !std.text.is_ascii_alnum(b) && b != 45 && b != 95 { return false }
+    }
+    true
+}
+pub fn valid_password(password: str) -> bool {
+    !password.trim().is_empty() && std.text.char_count(password) <= 128
+}
+pub fn directory() -> str needs { std.sys.Env, std.sys.Fs } fails { mesh.config.Error, std.sys.IoError } {
+    let platform = if std.os.macos() { mesh.config.Platform.MacOS } else if std.os.windows() { mesh.config.Platform.Windows } else { mesh.config.Platform.Linux }
+    let path = mesh.config.config_dir(platform)?
+    if !std.sys.Fs.exists(path)? {
+        let flavor = if std.os.windows() { std.path.PathFlavor.Windows } else { std.path.PathFlavor.Posix }
+        let parent = std.path.parent_in(flavor,path) ?? "."
+        std.sys.Fs.make_dir_all(parent)?
+        std.sys.Fs.create_dir_mode(path,448) catch {
+            std.sys.IoError { .. } => { if !std.sys.Fs.exists(path)? { std.sys.Fs.create_dir_mode(path,448)? } },
+        }
+    }
+    path
+}
+priv fn open_accounts(path: str) -> mesh.sqlite.Database needs { mesh.sqlite.Sys } fails { mesh.sqlite.Error } {
+    let d = mesh.sqlite.open(std.path.join(path,"accounts.sqlite3"))?
+    let created = try {
+        d.execute("CREATE TABLE IF NOT EXISTS accounts (username TEXT PRIMARY KEY, salt BLOB NOT NULL, digest BLOB NOT NULL)")?
+        d.execute("CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, device TEXT, username TEXT, port INTEGER, fingerprint TEXT, expires REAL)")?
+    }
+    match created {
+        .Err(e) => { d.close(); fail e },
+        .Ok(_) => {},
+    }
+    move d
+}
+pub fn register(path: str, username: str, password: str) needs { mesh.sqlite.Sys, mesh.native.Sys } fails { Error, mesh.sqlite.Error, mesh.native.Error } {
+    if !valid_username(username) { fail .Username }
+    if !valid_password(password) { fail .Password }
+    let salt = mesh.native.random(16)?
+    let digest = mesh.sqlite.password_digest(password,salt)?
+    let d = open_accounts(path)?
+    defer { d.close() }
+    let st = d.prepare("INSERT INTO accounts VALUES (?, ?, ?)")?
+    defer { st.close() }
+    st.text(1,username.lower())?
+    st.blob(2,salt)?
+    st.blob(3,digest)?
+    let _ = st.row() catch {
+        mesh.sqlite.Error.Constraint => { fail .Exists },
+        mesh.sqlite.Error.Database => { fail mesh.sqlite.Error.Database },
+        mesh.sqlite.Error.Crypto => { fail mesh.sqlite.Error.Crypto },
+    }
+}
+pub fn authenticate(path: str, username: str, password: str) -> str needs { mesh.sqlite.Sys, mesh.native.Sys } fails { Error, mesh.sqlite.Error } {
+    if std.text.char_count(password) > 128 { fail .Incorrect }
+    let user = username.lower()
+    let d = open_accounts(path)?
+    defer { d.close() }
+    let st = d.prepare("SELECT salt, digest FROM accounts WHERE username = ?")?
+    defer { st.close() }
+    st.text(1,user)?
+    if !st.row()? { fail .Incorrect }
+    let salt = st.column(0,16)?
+    let digest = st.column(1,64)?
+    if salt.len() != 16 || digest.len() != 64 { fail .Incorrect }
+    let calculated = mesh.sqlite.password_digest(password,salt)?
+    if !mesh.native.secret_equal(calculated,digest) { fail .Incorrect }
+    move user
+}
+pub fn prompt(label: str, secret: bool) -> str needs { std.sys.Stdio, mesh.native.Sys } fails { Error, mesh.native.Error } {
+    if secret { let _ = try std.sys.Stdio.write_err_bytes(label) }
+    else { let _ = try std.sys.Stdio.write_out(label) }
+    mesh.native.input(secret)? ?? { fail Error.Input }
+}
+pub fn credentials() -> (str,str) needs { std.sys.Stdio, mesh.native.Sys } fails { Error, mesh.native.Error } {
+    let username = prompt("Username: ",false)?.trim().lower()
+    let password = prompt("Password: ",true)?
+    (move username,move password)
+}
+pub fn uuid4() -> str needs { mesh.native.Sys } fails { mesh.native.Error } {
+    let data = mesh.native.random(16)?
+    data[6] = (data[6] & 15) | 64
+    data[8] = (data[8] & 63) | 128
+    let h = std.enc.hex_str(data)
+    "${h[0..8]}-${h[8..12]}-${h[12..16]}-${h[16..20]}-${h[20..32]}"
+}
+pub fn profile(path: str, text: str) -> (str,str) needs { mesh.sqlite.Sys, mesh.native.Sys } fails { Error, mesh.sqlite.Error, mesh.native.Error, std.Malformed } {
+    let name = text.trim()
+    let count = std.text.char_count(name)
+    if count == 0 || count > 64 || mesh.terminal_text.safe(name) != name { fail .Name }
+    let d = mesh.sqlite.open(std.path.join(path,"profile.sqlite3"))?
+    defer { d.close() }
+    d.execute("CREATE TABLE IF NOT EXISTS profile (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), id TEXT NOT NULL, name TEXT NOT NULL)")?
+    d.execute("BEGIN IMMEDIATE")?
+    let id = {
+        let st = d.prepare("SELECT id FROM profile WHERE singleton = 1")?
+        defer { st.close() }
+        if st.row()? { std.Uuid.parse(std.bytes.to_str(st.column(0,36)?)?)?.text() }
+        else { uuid4()? }
+    }
+    {
+        let st = d.prepare("INSERT INTO profile VALUES (1, ?, ?) ON CONFLICT(singleton) DO UPDATE SET name = excluded.name")?
+        defer { st.close() }
+        st.text(1,id)?
+        st.text(2,name)?
+        let _ = st.row()?
+    }
+    d.execute("COMMIT")?
+    (move id,move name)
+}

@@ -36,7 +36,7 @@ jobs:
         run: bash scripts/install_blood.sh
       - name: Build native matrix tool
         working-directory: blood
-        run: blood build -o "$RUNNER_TEMP/mesh-platform-matrix"
+        run: blood build mesh.platform_matrix.main -o "$RUNNER_TEMP/mesh-platform-matrix"
       - id: matrix
         env:
           SELECTION: ${{ inputs.combination }}
@@ -276,7 +276,7 @@ jobs:
         run: bash scripts/install_blood.sh
       - name: Build native matrix tool
         working-directory: blood
-        run: blood build -o "$RUNNER_TEMP/mesh-platform-matrix"
+        run: blood build mesh.platform_matrix.main -o "$RUNNER_TEMP/mesh-platform-matrix"
       - uses: actions/download-artifact@v8
         with:
           pattern: mesh-result-${{ github.run_attempt }}-*

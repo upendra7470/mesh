@@ -1,0 +1,131 @@
+namespace mesh.chat
+
+@derive(Copy)
+pub enum Error { BadInvite, BadAddress, BadPort, Declined }
+
+pub struct Invite {
+    pub ip: str,
+    pub port: u16,
+    pub pin: Vec<u8>,
+    pub token: str,
+}
+
+pub fn port(text: str) -> u16 fails { Error } {
+    if text.is_empty() { fail .BadPort }
+    let n: u32 = 0
+    for ch in std.bytes.of_str(text) {
+        if ch < 48 || ch > 57 || n > 6553 { fail .BadPort }
+        n = n * 10 + (ch - 48).to_u32()
+        if n > 65535 { fail .BadPort }
+    }
+    n.to_u16()
+}
+
+pub fn address(text: str) -> str fails { Error } {
+    mesh.protocol.address(text) catch { mesh.protocol.Error.InvalidAddress => { fail .BadAddress }, _ => { fail .BadAddress } }
+}
+
+pub fn parse_invite(text: str) -> Invite fails { Error } {
+    let parts = text.trim().split("/")
+    if parts.len() != 3 { fail .BadInvite }
+    let endpoint = parts[0].split(":")
+    if endpoint.len() != 2 { fail .BadInvite }
+    let ip = address(endpoint[0]) catch { _ => { fail .BadInvite } }
+    let p = port(endpoint[1]) catch { _ => { fail .BadInvite } }
+    if p == 0 || parts[1].len() != 64 || parts[2].len() != 32 { fail .BadInvite }
+    for b in std.bytes.of_str(parts[1]) {
+        if !(b >= 48 && b <= 57) && !(b >= 97 && b <= 102) { fail .BadInvite }
+    }
+    for b in std.bytes.of_str(parts[2]) {
+        if !std.text.is_ascii_alnum(b) && b != 45 && b != 95 { fail .BadInvite }
+    }
+    let pin = std.enc.hex_decode_vec(parts[1]) catch { std.Malformed { .. } => { fail .BadInvite } }
+    Invite { ip: move ip, port: p, pin: move pin, token: parts[2].clone() }
+}
+
+pub fn conversation(conn: mesh.native.Connection, sender: str) needs { mesh.native.Sys, std.sys.Stdio, std.sys.Clock } fails { mesh.native.Error } {
+    let status = if sender == "Peer" { "Connected." } else { "Connected. Chatting with $sender." }
+    mesh.chat.print_line("$status Type a message and press Enter. Use /help for commands.")
+    loop {
+        if conn.ready(50)? {
+            let message = conn.read()?
+            match message {
+                .None => { mesh.chat.print_line("$sender disconnected."); return },
+                .Some(value) => { let timestamp = time_label()
+                    let label = if sender == "Peer" { sender.clone() } else { "$timestamp $sender" }
+                    mesh.chat.print_line("$label: ${mesh.terminal_text.safe(value)}") },
+            }
+        }
+        if mesh.native.stdin_ready(0)? {
+            let message = mesh.native.input(false)?
+            match message {
+                .None => { return },
+                .Some(value) => {
+                    match value {
+                        "/quit" => { return },
+                        "/help" => { mesh.chat.print_line("/who shows who you’re chatting with. /quit ends the chat.") },
+                        "/who" => { mesh.chat.print_line("Chatting with $sender.") },
+                        "" => {},
+                        _ => {
+                            if value.len() > mesh.protocol.MAX_TEXT { std.sys.Stdio.eprintln("Message is too long. Keep it under 4096 bytes.") }
+                            else { conn.write(value)? }
+                        },
+                    }
+                },
+            }
+        }
+    }
+}
+
+priv fn admitted(conn: mesh.native.Connection, token: str) -> bool needs { mesh.native.Sys } {
+    let message = conn.read() catch { _ => { return false } }
+    match message {
+        .Some(value) => mesh.native.secret_equal(value, token),
+        .None => false,
+    }
+}
+
+pub fn host(ip: str, port: u16) needs { mesh.native.Sys, std.sys.Stdio, std.sys.Clock } fails { mesh.native.Error } {
+    let token = std.enc.base64_str(mesh.native.random(24)?, .UrlNoPad)
+    let listener = mesh.native.listen(ip, port)?
+    defer { listener.close() }
+    let actual = listener.port
+    let fingerprint = listener.pin
+    mesh.chat.print_line("Invite: $ip:$actual/$fingerprint/$token")
+    mesh.chat.print_line("Share the entire invite privately. Waiting for one peer…")
+    loop {
+        if listener.accept(200) is .Some(conn) {
+            defer { conn.close() }
+            if !admitted(conn, token) { continue }
+            conn.write("ok")?
+            conversation(conn, "Peer")?
+            return
+        }
+    }
+}
+
+pub fn join(text: str) needs { mesh.native.Sys, std.sys.Stdio, std.sys.Clock } fails { Error, mesh.native.Error } {
+    let invite = parse_invite(text)?
+    let conn = mesh.native.connect(invite.ip, invite.port, invite.pin)?
+    defer { conn.close() }
+    conn.write(invite.token)?
+    if conn.read()? is .Some(value) && value == "ok" {
+        conversation(conn, "Peer")?
+        return
+    }
+    fail .Declined
+}
+
+pub fn print_line(text: str) needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_out("$text\n")
+}
+
+priv fn time_label() -> str needs { std.sys.Clock } {
+    let now = std.time.local(std.sys.Clock.wall()) ?? { return "" }
+    let label = "["
+    label.push_u64_pad_start(now.time.hour.to_u64(),2,std.text.Char(48))
+    label.push(":")
+    label.push_u64_pad_start(now.time.minute.to_u64(),2,std.text.Char(48))
+    label.push("]")
+    label
+}

@@ -25,3 +25,20 @@ test -s "$dir/std-store/sysroot.k2"
 "$dir/blood" --version
 clang --version
 printf '%s\n' "$dir" >> "${GITHUB_PATH:?Missing GitHub Actions path file}"
+# The native client links audited OpenSSL 3 and SQLite. Matrix builds share the
+# package manifest, so they also need headers and link libraries.
+if [ "$(uname -s)" = Linux ]; then
+  sudo apt-get update -qq
+  sudo apt-get install -y libssl-dev libsqlite3-dev
+else
+  brew install openssl@3 sqlite
+  openssl_prefix="$(brew --prefix openssl@3)"
+  sqlite_prefix="$(brew --prefix sqlite)"
+  wrapper="$dir/mesh-clang"
+  cat > "$wrapper" <<WRAPPER
+#!/bin/bash
+exec "$(command -v clang)" -I"$openssl_prefix/include" -I"$sqlite_prefix/include" -L"$openssl_prefix/lib" -L"$sqlite_prefix/lib" "\$@"
+WRAPPER
+  chmod +x "$wrapper"
+  printf 'BLOOD_CC=%s\n' "$wrapper" >> "${GITHUB_ENV:?Missing GitHub Actions env file}"
+fi

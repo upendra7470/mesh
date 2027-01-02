@@ -368,6 +368,8 @@ library memory. These measurements describe a local test, not hosted capacity.
 ## Blood migration (experimental)
 
 A staged native-language port is in progress in [`blood/`](blood/).
-See the [migration guide](docs/blood-migration.md) for compiler setup, tested
-modules, and the remaining compatibility work. The existing Python commands,
-installation and encrypted chat client are still the supported application.
+The experimental native CLI now supports encrypted invite chat, local account
+registration, profile storage, and direct IP chat with two-sided verification.
+It does not yet support the cloud relay, inbox, discovery, or release packaging.
+See the [migration guide](docs/blood-migration.md) for build and test commands.
+The Python release remains supported until the native implementation has parity.
