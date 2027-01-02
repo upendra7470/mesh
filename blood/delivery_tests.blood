@@ -1,0 +1,45 @@
+namespace mesh.delivery
+
+priv const ID: str = "0123456789abcdef0123456789abcdef"
+
+test "delivery frame uses exact existing wire prefix and message id" {
+    assert message(ID, "hello")? == "M${ID}hello"
+    let got = parse(message(ID, "తెలుగు🙂")?, true, false)?
+    match got {
+        .Message { id, text } => { assert id == ID && text == "తెలుగు🙂" },
+        _ => { assert false },
+    }
+    let ack = parse(acknowledge(ID)?, true, false)?
+    match ack {
+        .Ack { id } => { assert id == ID },
+        _ => { assert false },
+    }
+}
+
+test "delivery rejects malformed id and missing payload" {
+    for value in ["Mbad", "M$ID", "A${ID}extra", "M${std.text.repeat("A", 32)}hello"] {
+        let bad: Option<Frame> = try parse(value, true, false)
+        assert bad.is_none()
+    }
+    let invalid_action: Option<Frame> = try parse("E${ID}changed", false, false)
+    assert invalid_action.is_none()
+}
+
+test "delivery handles action transfer and negotiated resume frames" {
+    match parse("E${ID}changed", true, false)? {
+        .Action { code, id, text } => { assert code == "E" && id == ID && text == "changed" },
+        _ => { assert false },
+    }
+    match parse("Fmesh-transfer-v1:abc", true, false)? {
+        .File { text } => { assert text == "mesh-transfer-v1:abc" },
+        _ => { assert false },
+    }
+    match parse("R3000", true, true)? {
+        .Offset { value } => { assert value == 3000 },
+        _ => { assert false },
+    }
+    assert valid_resume_offset(3004, 3000)
+    assert valid_resume_offset(3004, 3004)
+    assert !valid_resume_offset(3004, 3001)
+    assert !valid_resume_offset(3004, 6000)
+}

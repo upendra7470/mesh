@@ -1,0 +1,76 @@
+namespace mesh.protocol
+
+pub const MAX_TEXT: u64 = 4096
+pub const ESCAPE: str = "\u{0}"
+pub const ATTACHMENT: str = "mesh-attachment-v1:"
+pub const TRANSFER: str = "mesh-transfer-v1:"
+pub const RESUME: str = "mesh-transfer-v2:"
+
+@derive(Copy)
+pub enum Error {
+    InvalidLength,
+    InvalidUtf8,
+    IncompleteFrame,
+    InvalidAddress,
+}
+
+// The original TLS transport uses a four-byte big-endian length followed by UTF-8.
+pub fn escape_text(text: str) -> str {
+    if text.starts_with(ESCAPE) || text.starts_with(ATTACHMENT) || text.starts_with(TRANSFER) || text.starts_with(RESUME) {
+        return "$ESCAPE$text"
+    }
+    text.clone()
+}
+
+pub fn send_frame(text: str, delivery: bool) -> Vec<u8> fails { Error } {
+    let size = text.len()
+    let overhead: u64 = if delivery { 33 } else if text.starts_with(ESCAPE) { 1 } else { 0 }
+    if size == 0 || size > MAX_TEXT + overhead {
+        fail .InvalidLength
+    }
+    let out = std.bytes.Bytes.with_capacity(size + 4)
+    out.push_u32_be(size.to_u32())
+    out.push_str(text)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+// This consumes exactly one complete decrypted frame, not raw TLS records.
+pub fn receive_frame(data: [u8], delivery: bool) -> str fails { Error } {
+    if data.len < 4 { fail .IncompleteFrame }
+    let size = std.bytes.load_u32_be(data, 0).to_u64()
+    let max = MAX_TEXT + if delivery { 33 } else { 1 }
+    if size == 0 || size > max { fail .InvalidLength }
+    if data.len != 4 + size { fail .IncompleteFrame }
+    let text = std.bytes.to_str(data[4..data.len]) catch { std.Malformed { .. } => { fail .InvalidUtf8 } }
+    if !delivery && size > MAX_TEXT && !text.starts_with(ESCAPE) { fail .InvalidLength }
+    move text
+}
+
+// The direct LAN protocol uses newline-delimited UTF-8 byte frames.
+pub fn read_line(data: [u8]) -> Option<Vec<u8>> fails { Error } {
+    if data.len == 0 { return .None }
+    if data.len > MAX_TEXT + 1 || data[data.len - 1] != 10 { fail .IncompleteFrame }
+    .Some(data[0..data.len - 1].to_vec())
+}
+
+pub fn send_line(data: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(data.len + 1)
+    out.push_bytes(data)
+    out.push_byte(10)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn address(value: str) -> str fails { Error } {
+    let ip = std.sys.Ipv4Addr.parse(value) catch { std.Malformed { .. } => { fail .InvalidAddress } }
+    let octets = ip.octets()
+    if ip.bits() == 0 || ip.bits() == 4294967295 || (octets[0] >= 224 && octets[0] <= 239) { fail .InvalidAddress }
+    ip.text()
+}
+
+pub fn session_command(text: str) -> bool {
+    let end = text.find(" ") ?? text.len()
+    match text[0..end] {
+        "/search" | "/edit" | "/delete" | "/react" | "/reply" => true,
+        _ => false,
+    }
+}

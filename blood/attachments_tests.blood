@@ -1,0 +1,56 @@
+namespace mesh.attachments
+
+test "small attachment matches Python wire" {
+    let wire = encode("sample.bin", [0, 255, 65])?
+    assert wire == "mesh-attachment-v1:[\"sample.bin\", \"AP9B\"]"
+    let got = decode(wire)?
+    assert got.name == "sample.bin"
+    assert got.data == [0, 255, 65]
+}
+
+test "attachment Unicode filename uses Python ASCII JSON" {
+    let wire = encode("🙂.txt", [97])?
+    assert wire == "mesh-attachment-v1:[\"\\ud83d\\ude42.txt\", \"YQ==\"]"
+    assert decode(wire)?.name == "🙂.txt"
+}
+
+test "attachment byte boundary" {
+    let data = Vec.filled(2800, 255u8)
+    let got = decode(encode("sample.bin", data)?)?
+    assert got.data == data
+    let too_big = Vec.filled(2801, 120u8)
+    let bad: Option<str> = try encode("sample.bin", too_big)
+    assert bad.is_none()
+    let long = std.text.repeat("a", 4096)
+    let long_name: Option<str> = try encode(long, [0])
+    assert long_name.is_none()
+}
+
+test "attachment decoder refuses malformed payloads" {
+    for s in ["[]", "[\"x\", 12]", "[\"x\", \"a!bc\"]", "[\"x\", \"YQ==\", 2]"] {
+        let got: Option<Attachment> = try decode(s)
+        assert got.is_none()
+    }
+}
+
+test "file header matches the existing transfer protocol" {
+    let text = encode_header("file.txt", 67108864)?
+    assert text == "mesh-transfer-v1:[\"file.txt\", 67108864]"
+    let header = parse_header(text)?
+    assert header.name == "file.txt"
+    assert header.size == 67108864
+    for s in ["[\"x\", 0]", "[\"x\", 67108865]", "[\"x\", true]", "[\"x\", -1]", "[\"x\", 1.5]", "{}"] {
+        let invalid: Option<TransferHeader> = try parse_header(s)
+        assert invalid.is_none()
+    }
+}
+
+test "file entrypoint reads bounded regular file" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/sample.bin", [0, 255, 65])?
+        assert encode_file("/sample.bin", .Posix)? == "mesh-attachment-v1:[\"sample.bin\", \"AP9B\"]"
+        std.sys.Fs.write("/sample.bin", Vec.filled(2801, 0u8))?
+        let too_big: Option<str> = try encode_file("/sample.bin", .Posix)
+        assert too_big.is_none()
+    }
+}

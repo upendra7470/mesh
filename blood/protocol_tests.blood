@@ -1,0 +1,64 @@
+namespace mesh.protocol
+
+test "plain and reserved literal messages" {
+    assert escape_text("hello") == "hello"
+    assert escape_text("mesh-transfer-v2:file") == "\u{0}mesh-transfer-v2:file"
+    assert escape_text("mesh-transfer-v1:file") == "\u{0}mesh-transfer-v1:file"
+    assert escape_text("mesh-attachment-v1:file") == "\u{0}mesh-attachment-v1:file"
+    assert escape_text("\u{0}test") == "\u{0}\u{0}test"
+}
+
+test "TLS plaintext frame matches Python struct pack" {
+    let data = send_frame("abc", false)?
+    assert data == [0, 0, 0, 3, 97, 98, 99]
+    assert receive_frame(data, false)? == "abc"
+    let text = "తెలుగు🙂"
+    assert receive_frame(send_frame(text, true)?, true)? == text
+}
+
+test "message limits use UTF-8 bytes and delivery overhead" {
+    let s = std.text.repeat("🙂", 1024)
+    assert s.len() == 4096
+    assert receive_frame(send_frame(s, false)?, false)? == s
+    let too_long = "$s🙂"
+    let result: Option<Vec<u8>> = try send_frame(too_long, false)
+    assert result.is_none()
+    let escaped = "$ESCAPE$s"
+    assert receive_frame(send_frame(escaped, false)?, false)? == escaped
+    let delivery_text = "${std.text.repeat("x", 4129)}"
+    assert receive_frame(send_frame(delivery_text, true)?, true)? == delivery_text
+}
+
+test "malformed frames are rejected" {
+    let zero: Option<str> = try receive_frame([0, 0, 0, 0], false)
+    assert zero.is_none()
+    let short: Option<str> = try receive_frame([0, 0, 0, 3, 65], false)
+    assert short.is_none()
+    let utf8: Option<str> = try receive_frame([0, 0, 0, 1, 255], false)
+    assert utf8.is_none()
+}
+
+test "newline protocol handles EOF and missing newline" {
+    let actual = send_line([104, 105])
+    assert actual == [104, 105, 10]
+    assert read_line(actual)? == .Some([104, 105])
+    assert read_line([])?.is_none()
+    let incomplete: Option<Option<Vec<u8>>> = try read_line([104, 105])
+    assert incomplete.is_none()
+}
+
+test "IPv4 validation preserves direct chat address rules" {
+    assert address("127.0.0.1")? == "127.0.0.1"
+    assert address("192.168.1.9")? == "192.168.1.9"
+    for value in ["0.0.0.0", "224.0.0.1", "255.255.255.255", "127.00.0.1", "::1"] {
+        let attempt: Option<str> = try address(value)
+        assert attempt.is_none()
+    }
+}
+
+test "session commands require exact first space-separated token" {
+    assert session_command("/reply id hello")
+    assert session_command("/search")
+    assert !session_command("/searching")
+    assert !session_command("/search\tword")
+}

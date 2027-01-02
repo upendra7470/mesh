@@ -1,0 +1,65 @@
+namespace mesh.platform_matrix
+
+test "planner includes both roles for all six pairings" {
+    let matrix = plan("all")?
+    assert matrix.include.len() == 12
+    for i in 0..6 {
+        assert matrix.include[i * 2].pair == PAIRS[i]
+        assert matrix.include[i * 2 + 1].pair == PAIRS[i]
+        assert matrix.include[i * 2].role == "a"
+        assert matrix.include[i * 2 + 1].role == "b"
+    }
+    assert plan("windows-linux")?.include[1].runner == "ubuntu-latest"
+    assert plan("macos-macos")?.include[0].runner == "macos-15"
+    let invalid: Option<Matrix> = try plan("linux-windows")
+    assert invalid.is_none()
+}
+
+test "route parser distinguishes direct DERP and unobserved" {
+    assert route_type("pong from bob (100.1.2.3) via 10.0.0.1:41641 in 20ms") == "direct"
+    assert route_type("pong from bob via [abcd::1]:443 in 20ms") == "direct"
+    assert route_type("pong from bob via DERP(ind) in 50ms") == "DERP"
+    assert route_type("pong from bob via unexpected in 50ms") == "unobserved"
+    assert route_type("timeout") == "unobserved"
+}
+
+test "summary fails if either runner result is missing" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("GITHUB_STEP_SUMMARY", "/summary")
+        std.sys.Fs.make_dir_all("/results/mesh-result-1-macos-macos-a")?
+        std.sys.write_text("/results/mesh-result-1-macos-macos-a/mesh-platform-result.json", "{\"passed\":true,\"route\":\"DERP\"}")?
+        assert !summarize("macos-macos", "/results")?
+        let summary = std.sys.Fs.read_text("/summary")?
+        assert summary.contains("| macos-macos | PASS (DERP) | Missing | FAIL |")
+    }
+}
+
+test "summary passes when both workers succeeded" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("GITHUB_STEP_SUMMARY", "/summary")
+        for role in ["a", "b"] {
+            let path = "/results/mesh-result-1-linux-macos-$role"
+            std.sys.Fs.make_dir_all(path)?
+            std.sys.write_text("$path/mesh-platform-result.json", "{\"passed\":true,\"route\":\"direct\"}")?
+        }
+        assert summarize("linux-macos", "/results")?
+        assert std.sys.Fs.read_text("/summary")?.contains("| linux-macos | PASS (direct) | PASS (direct) | PASS |")
+    }
+}
+
+test "planner writes GitHub matrix and result requires all three steps" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("GITHUB_OUTPUT", "/out")
+        std.sys.Env.Test.set("GITHUB_STEP_SUMMARY", "/summary")
+        write_plan("windows-linux")?
+        assert std.sys.Fs.read_text("/out")?.starts_with("matrix={\"include\":[")
+        std.sys.Env.Test.set("DISCOVERY", "success")
+        std.sys.Env.Test.set("MESSAGING", "success")
+        std.sys.Env.Test.set("CLEANUP", "failure")
+        save_result()?
+        let result = std.json.decode<PeerResult>(std.sys.Fs.read_text("mesh-platform-result.json")?)?
+        assert !result.passed
+        assert result.route == "unobserved"
+        assert result.cleanup == "failure"
+    }
+}

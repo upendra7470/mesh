@@ -10,8 +10,10 @@ SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "platform_matrix.py"
 
 
 def invoke(tmp_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    binary = os.environ.get("MESH_MATRIX_BINARY")
+    command = [binary] if binary else [sys.executable, str(SCRIPT)]
     return subprocess.run(
-        [sys.executable, str(SCRIPT), *args],
+        [*command, *args],
         cwd=tmp_path,
         env={
             **os.environ,

@@ -25,17 +25,22 @@ concurrency:
 jobs:
   plan:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 8
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Set up Blood compiler
+        run: bash scripts/install_blood.sh
+      - name: Build native matrix tool
+        working-directory: blood
+        run: blood build -o "$RUNNER_TEMP/mesh-platform-matrix"
       - id: matrix
         env:
           SELECTION: ${{ inputs.combination }}
-        run: python3 scripts/platform_matrix.py plan "$SELECTION"
+        run: '"$RUNNER_TEMP/mesh-platform-matrix" plan "$SELECTION"'
 
   messaging:
     needs: plan
@@ -262,11 +267,16 @@ jobs:
     needs: [plan, messaging]
     if: always() && needs.plan.result == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 4
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Set up Blood compiler
+        run: bash scripts/install_blood.sh
+      - name: Build native matrix tool
+        working-directory: blood
+        run: blood build -o "$RUNNER_TEMP/mesh-platform-matrix"
       - uses: actions/download-artifact@v8
         with:
           pattern: mesh-result-${{ github.run_attempt }}-*
@@ -275,4 +285,4 @@ jobs:
         if: always()
         env:
           SELECTION: ${{ inputs.combination }}
-        run: python3 scripts/platform_matrix.py summary "$SELECTION"
+        run: '"$RUNNER_TEMP/mesh-platform-matrix" summary "$SELECTION"'

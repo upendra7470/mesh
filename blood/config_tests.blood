@@ -1,0 +1,17 @@
+namespace mesh.config
+
+test "platform configuration matches legacy storage locations" {
+    assert resolve(.MacOS, "/Users/alice", "", "", "")? == "/Users/alice/Library/Application Support/Mesh"
+    assert resolve(.Linux, "/home/alice", "", "", "/tmp/config")? == "/tmp/config/mesh"
+    assert resolve(.Linux, "/home/alice", "", "", "relative")? == "/home/alice/.config/mesh"
+    assert resolve(.Windows, "C:\\Users\\alice", "", "", "")? == "C:\\Users\\alice\\AppData\\Local\\Mesh"
+    assert resolve(.Windows, "C:\\Users\\alice", "", "D:\\App", "")? == "D:\\App\\Mesh"
+}
+
+test "MESH_HOME is highest priority and expands home" {
+    assert resolve(.MacOS, "/Users/alice", "~/test", "", "")? == "/Users/alice/test"
+    assert resolve(.Linux, "/home/alice", "relative", "", "/other")? == "relative"
+    assert resolve(.Windows, "C:\\Users\\alice", "~\\test", "", "")? == "C:\\Users\\alice\\test"
+    let named: Option<str> = try resolve(.Linux, "/home/alice", "~bob/file", "", "")
+    assert named.is_none()
+}

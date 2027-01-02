@@ -1,0 +1,81 @@
+namespace mesh.attachments
+
+pub const LIMIT: u64 = 2800
+pub const FILE_LIMIT: u64 = 67108864
+pub const CHUNK: u64 = 3000
+@derive(Copy)
+pub enum Error {
+    TooLarge,
+    FilenameTooLong,
+    MalformedAttachment,
+    InvalidMetadata,
+}
+pub struct Attachment {
+    pub name: str,
+    pub data: Vec<u8>,
+}
+pub struct TransferHeader {
+    pub name: str,
+    pub size: u64,
+}
+
+// Match Python json.dumps([name, payload]) including its ASCII escaping.
+pub fn encode(name: str, data: [u8]) -> str fails { Error } {
+    if data.len > LIMIT { fail .TooLarge }
+    let payload = std.enc.base64_str(data, .Standard)
+    let wire = std.bytes.Bytes.new()
+    wire.push_str(mesh.protocol.ATTACHMENT)
+    wire.push_str("[")
+    std.json.push_str_with(mut wire, name, std.json.PutStrOptions { escape_del: true, escape_non_ascii: true })
+    wire.push_str(", ")
+    std.json.push_str_with(mut wire, payload, std.json.PutStrOptions {})
+    wire.push_str("]")
+    if wire.len() > mesh.protocol.MAX_TEXT { fail .FilenameTooLong }
+    wire.to_str() catch { std.Malformed { .. } => { fail .MalformedAttachment } }
+}
+
+priv fn without_prefix(text: str, prefix: str) -> str {
+    if text.starts_with(prefix) { return text[prefix.len()..text.len()].clone() }
+    text.clone()
+}
+
+pub fn decode(text: str) -> Attachment fails { Error } {
+    let body = without_prefix(text, mesh.protocol.ATTACHMENT)
+    let fields = std.json.decode<Vec<str>>(body) catch { std.json.Bad { .. } => { fail .MalformedAttachment } }
+    if fields.len() != 2 { fail .MalformedAttachment }
+    let name = fields[0].clone()
+    let data = std.enc.base64_decode_vec_with(std.bytes.of_str(fields[1]), .Standard, .Strict) catch { std.Malformed { .. } => { fail .MalformedAttachment } }
+    if data.len() > LIMIT { fail .TooLarge }
+    Attachment { name: move name, data: move data }
+}
+
+pub fn parse_header(text: str) -> TransferHeader fails { Error } {
+    let body = without_prefix(text, mesh.protocol.TRANSFER)
+    let fields = std.json.Value.parse(body) catch { std.json.Bad { .. } => { fail .InvalidMetadata } }
+    if !fields.is_array() || fields.len() != 2 { fail .InvalidMetadata }
+    let name_value = fields.at(0) ?? { fail .InvalidMetadata }
+    let size_value = fields.at(1) ?? { fail .InvalidMetadata }
+    let name = name_value.as_str() ?? { fail .InvalidMetadata }
+    let size = size_value.as_u64() ?? { fail .InvalidMetadata }
+    if size == 0 || size > FILE_LIMIT { fail .InvalidMetadata }
+    TransferHeader { name: move name, size }
+}
+
+pub fn encode_header(name: str, size: u64) -> str fails { Error } {
+    if size == 0 || size > FILE_LIMIT { fail .InvalidMetadata }
+    let out = std.bytes.Bytes.new()
+    out.push_str(mesh.protocol.TRANSFER)
+    out.push_str("[")
+    std.json.push_str_with(mut out, name, std.json.PutStrOptions { escape_del: true, escape_non_ascii: true })
+    out.push_str(", ")
+    out.push_u64(size)
+    out.push_str("]")
+    out.to_str() catch { std.Malformed { .. } => { fail .InvalidMetadata } }
+}
+
+// Native filesystem entrypoint for the original small attachment operation.
+pub fn encode_file(path: str, flavor: std.path.PathFlavor) -> str needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let name = std.path.file_name_in(flavor, path) ?? { fail .MalformedAttachment }
+    let data = std.sys.Fs.read_regular_bounded(path, LIMIT)?
+    encode(name, data.view_of())?
+}
