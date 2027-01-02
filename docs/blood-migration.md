@@ -1,7 +1,6 @@
 # Mesh Blood migration (native client preview)
 
-This draft is **not a full replacement Mesh client**. The supported Python application
-and deployment remain in place. The checked-in Blood package targets compiler
+This draft is **not a full replacement Mesh client**. The supported Python application and deployment remain on the separate main branch. No Python files are present in this preview. The checked-in Blood package targets compiler
 **0.0.30**, the release available when the migration began. Blood is pre-alpha;
 Windows support is experimental and Intel macOS is cross-compile-only according
 to the upstream [README](https://github.com/anomalyco/blood/tree/v0.0.30).
@@ -23,15 +22,10 @@ bash ../scripts/test_blood_client.sh "$PWD/mesh-native"
 The separate matrix executable provides the four commands previously provided by
 `scripts/platform_matrix.py`: `plan [selection]`, `route`, `result`, and
 `summary [selection]`. It works with the same GitHub Actions environment
-variables and artifact filenames. Two Linux-only workflow jobs now use the
-native utility; the peer jobs still use the original Python utility until the
-new executable is validated for all three supported operating systems.
+variables and artifact filenames. The full-platform workflow on main still includes Python workers until native clients have complete feature parity.
 
-```sh
-# From the repository root, exercise the existing contract against both versions.
-uv run --locked pytest tests/test_platform_matrix.py
-MESH_MATRIX_BINARY="$PWD/blood/mesh-platform-matrix" uv run --locked pytest tests/test_platform_matrix.py
-```
+The previous Python contract tests are available on main; this branch runs native unit and shell integration tests.
+
 
 ## What is ported
 
@@ -77,9 +71,7 @@ emits compact JSON and concise errors rather than Python tracebacks.
 
 ## Remaining migration, by subsystem
 
-The baseline is 74 tracked Python files (50 under `src/mesh`, eight scripts,
-16 test files), 9,693 lines total. Do not remove the Python implementation until
-the following are implemented and verified.
+The baseline on main is 74 tracked Python files (50 under `src/mesh`, eight scripts, 16 tests), 9,693 lines total. This preview intentionally excludes those files, without deleting them from main. Do not replace the supported main-branch implementation until the following are implemented and verified.
 
 | Subsystem | Source areas | Native implementation direction and required validation |
 | --- | --- | --- |

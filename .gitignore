@@ -1,9 +1,4 @@
-.venv/
-__pycache__/
-*.py[cod]
-.pytest_cache/
-.ruff_cache/
-dist/
-*.egg-info/
-.env
-mesh-cloud.sqlite3*
+.blood/
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal

@@ -1,9 +1,7 @@
-name: Blood migration checks
+name: Mesh Blood native preview
 on:
   push:
-    paths: ['blood/**', 'scripts/install_blood.sh', 'scripts/test_blood_client.sh', '.github/workflows/blood-ci.yml', 'tests/test_platform_matrix.py']
   pull_request:
-    paths: ['blood/**', 'scripts/install_blood.sh', 'scripts/test_blood_client.sh', '.github/workflows/blood-ci.yml', 'tests/test_platform_matrix.py']
   workflow_dispatch:
 permissions:
   contents: read
@@ -17,21 +15,16 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - name: Install pinned Blood compiler
+        with:
+          persist-credentials: false
+      - name: Install pinned Blood compiler and native dependencies
         run: bash scripts/install_blood.sh
-      - name: Check and test native Blood module
+      - name: Check and compile Blood
         working-directory: blood
         run: |
           blood check
           blood test --engine native
+          blood build -o "$RUNNER_TEMP/mesh"
           blood build mesh.platform_matrix.main -o "$RUNNER_TEMP/mesh-platform-matrix"
-          blood build -o "$RUNNER_TEMP/mesh-native"
-          bash ../scripts/test_blood_client.sh "$RUNNER_TEMP/mesh-native"
-      - uses: astral-sh/setup-uv@v7
-        with:
-          python-version: '3.12'
-      - name: Compare native utility to legacy contract
-        shell: bash
-        run: |
-          export MESH_MATRIX_BINARY="$RUNNER_TEMP/mesh-platform-matrix"
-          uv run --locked --dev pytest tests/test_platform_matrix.py
+      - name: Test client
+        run: bash scripts/test_blood_client.sh "$RUNNER_TEMP/mesh"
