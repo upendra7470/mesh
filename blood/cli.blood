@@ -1,0 +1,112 @@
+namespace mesh.cli
+
+priv const HELP: str = "Usage: mesh chat | join | register | profile | offline | online\nNative Blood preview. Cloud, discovery and inbox commands are not yet available."
+
+pub fn run(args: Vec<str>) -> u8 needs { mesh.native.Sys, mesh.sqlite.Sys, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { mesh.chat.Error, mesh.native.Error, mesh.accounts.Error, mesh.sqlite.Error, mesh.direct.Error, mesh.config.Error, std.sys.IoError, std.Malformed } {
+    if args.len() == 0 || args[0] == "--help" || args[0] == "-h" {
+        mesh.chat.print_line(HELP)
+        return 0
+    }
+    if args[0] == "--version" { mesh.chat.print_line("mesh 1.0.0 (Blood preview)"); return 0 }
+    match args[0] {
+        "register" => {
+            if args.len() != 1 { std.sys.Stdio.eprintln("Usage: mesh register"); return 2 }
+            let (user,password) = mesh.accounts.credentials()?
+            if password != mesh.accounts.prompt("Confirm password: ",true)? { fail mesh.accounts.Error.Mismatch }
+            mesh.accounts.register(mesh.accounts.directory()?,user,password)?
+            if std.text.char_count(password) < 12 {
+                mesh.chat.print_line("Local account created. The default relay requires 12–128 characters. Run mesh start to upgrade your password or mesh start --offline for local chat.")
+            } else { mesh.chat.print_line("Account created. Run mesh start to sign in.") }
+        },
+        "profile" => {
+            if args.len() != 3 || args[1] != "--name" { std.sys.Stdio.eprintln("Usage: mesh profile --name NAME"); return 2 }
+            let (id,name) = mesh.accounts.profile(mesh.accounts.directory()?,args[2])?
+            mesh.chat.print_line("Device: $name")
+            mesh.chat.print_line("Peer ID: $id")
+        },
+        "offline" | "online" => {
+            let online = args[0] == "online"
+            let bind = ""
+            let peer = ""
+            let port: u16 = 8765
+            let i: u64 = 1
+            while i < args.len() {
+                match args[i] {
+                    "--bind" | "--port" => {
+                        if i + 1 >= args.len() { std.sys.Stdio.eprintln("Missing option value."); return 2 }
+                        if args[i] == "--bind" { bind = mesh.direct.address(args[i+1],online)? }
+                        else { port = mesh.chat.port(args[i+1])? }
+                        i = i + 2
+                    },
+                    "--help" | "-h" => { mesh.chat.print_line("Usage: mesh offline|online [PEER] [--bind IP] [--port PORT]"); return 0 },
+                    _ => {
+                        if !peer.is_empty() || args[i].starts_with("-") { std.sys.Stdio.eprintln("Invalid direct-chat arguments."); return 2 }
+                        peer = mesh.direct.address(args[i],online)?
+                        i = i + 1
+                    },
+                }
+            }
+            if !peer.is_empty() && (!bind.is_empty() || port == 0) { std.sys.Stdio.eprintln("Use --bind only when hosting and a nonzero port when joining."); return 2 }
+            if bind.is_empty() && peer.is_empty() { std.sys.Stdio.eprintln("Specify --bind YOUR_IPV4_ADDRESS when hosting in the Blood preview."); return 2 }
+            let (user,password) = mesh.accounts.credentials()?
+            let username = mesh.accounts.authenticate(mesh.accounts.directory()?,user,password)?
+            if peer.is_empty() { mesh.direct.host(username,bind,port,args[0])? }
+            else { mesh.direct.join(username,peer,port)? }
+        },
+        "chat" => {
+            let bind = "127.0.0.1"
+            let port: u16 = 0
+            let i: u64 = 1
+            while i < args.len() {
+                if args[i] == "--help" || args[i] == "-h" { mesh.chat.print_line("Usage: mesh chat [--bind IPv4] [--port PORT]"); return 0 }
+                if i + 1 >= args.len() { std.sys.Stdio.eprintln("Missing option value."); return 2 }
+                match args[i] {
+                    "--bind" => { bind = mesh.chat.address(args[i + 1])? },
+                    "--port" => { port = mesh.chat.port(args[i + 1])? },
+                    _ => { std.sys.Stdio.eprintln("Unknown option."); return 2 },
+                }
+                i = i + 2
+            }
+            mesh.chat.host(bind, port)?
+        },
+        "join" => {
+            if args.len() != 1 { std.sys.Stdio.eprintln("Usage: mesh join"); return 2 }
+            if std.sys.Stdio.is_tty(0) { let _ = try std.sys.Stdio.write_err_bytes("Paste invite: ") }
+            let invite = mesh.native.input(true)? ?? { fail mesh.chat.Error.BadInvite }
+            mesh.chat.join(invite)?
+        },
+        _ => { std.sys.Stdio.eprintln("This command is not available in the native Blood preview."); return 2 },
+    }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    provide { mesh.native.Sys, mesh.sqlite.Sys } {
+        run(std.os.args()) catch {
+            mesh.accounts.Error.Username => { std.sys.Stdio.eprintln("mesh: Use 1–32 letters, numbers, underscores, or hyphens for the username."); 1 },
+            mesh.accounts.Error.Password => { std.sys.Stdio.eprintln("mesh: Use a nonblank password between 1 and 128 characters."); 1 },
+            mesh.accounts.Error.Exists => { std.sys.Stdio.eprintln("mesh: That username already exists on this computer."); 1 },
+            mesh.accounts.Error.Incorrect => { std.sys.Stdio.eprintln("mesh: Incorrect username or password."); 1 },
+            mesh.accounts.Error.Mismatch => { std.sys.Stdio.eprintln("mesh: Passwords do not match."); 1 },
+            mesh.accounts.Error.Name => { std.sys.Stdio.eprintln("mesh: Use a printable name between 1 and 64 characters."); 1 },
+            mesh.accounts.Error.Input => { std.sys.Stdio.eprintln("mesh: Input ended."); 1 },
+            mesh.sqlite.Error.Database | mesh.sqlite.Error.Constraint => { std.sys.Stdio.eprintln("mesh: Database operation failed."); 1 },
+            mesh.sqlite.Error.Crypto => { std.sys.Stdio.eprintln("mesh: Password derivation failed."); 1 },
+            mesh.direct.Error.LocalAddress => { std.sys.Stdio.eprintln("mesh: Enter the local IPv4 address of the connected computer."); 1 },
+            mesh.direct.Error.TailscaleAddress => { std.sys.Stdio.eprintln("mesh: Enter the computer's Tailscale IPv4 address (100.x.x.x)."); 1 },
+            mesh.direct.Error.InvalidUsername => { std.sys.Stdio.eprintln("mesh: The other user did not send a valid username."); 1 },
+            mesh.config.Error.HomeUnavailable | mesh.config.Error.UnsupportedHomeExpansion => { std.sys.Stdio.eprintln("mesh: Could not determine the configuration directory."); 1 },
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("mesh: Configuration directory access failed."); 1 },
+            std.Malformed { .. } => { std.sys.Stdio.eprintln("mesh: Invalid data in profile."); 1 },
+            mesh.chat.Error.BadInvite => { std.sys.Stdio.eprintln("mesh: Paste the entire invite printed by the host."); 1 },
+            mesh.chat.Error.BadAddress => { std.sys.Stdio.eprintln("mesh: Enter the device's specific IPv4 address."); 1 },
+            mesh.chat.Error.BadPort => { std.sys.Stdio.eprintln("mesh: the port must be between 0 and 65535"); 2 },
+            mesh.chat.Error.Declined => { std.sys.Stdio.eprintln("mesh: The host declined this invite."); 1 },
+            mesh.native.Error.Certificate => { std.sys.Stdio.eprintln("mesh: The host certificate does not match the invite."); 1 },
+            mesh.native.Error.InvalidFrame => { std.sys.Stdio.eprintln("mesh: The peer sent an incomplete or oversized message."); 1 },
+            mesh.native.Error.Input => { std.sys.Stdio.eprintln("mesh: Invalid terminal input."); 1 },
+            mesh.native.Error.Entropy => { std.sys.Stdio.eprintln("mesh: Secure random generator failed."); 1 },
+            mesh.native.Error.Connection => { std.sys.Stdio.eprintln("mesh: Connection failed."); 1 },
+        }
+    }
+}

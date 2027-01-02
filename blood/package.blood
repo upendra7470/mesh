@@ -2,5 +2,20 @@ Package {
     name: "mesh"
     version: "1.0.0"
     toolchain: "0.0.30"
-    entry: "mesh.platform_matrix.main"
+    entry: "mesh.cli.main"
+    ffi: Ffi {
+        symbols: [
+            "mesh_tls_listen", "mesh_tls_accept", "mesh_tls_connect",
+            "mesh_tls_close_listener", "mesh_tls_close", "mesh_tls_timeout",
+            "mesh_tls_read_line", "mesh_tls_write", "mesh_tls_ready",
+            "mesh_tls_binding", "mesh_stdin_ready", "mesh_stdin_line",
+            "mesh_random", "mesh_secret_equal", "mesh_sha256", "mesh_db_*", "mesh_scrypt",
+        ]
+        common: Link {
+            c_sources: ["native/tls.c", "native/sqlite.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2"]
+            libs: ["ssl", "crypto", "sqlite3"]
+        }
+        windows: Link { libs: ["ws2_32", "crypt32", "bcrypt"] }
+    }
 }

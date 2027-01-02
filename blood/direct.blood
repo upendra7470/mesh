@@ -1,0 +1,77 @@
+namespace mesh.direct
+
+@derive(Copy)
+pub enum Error { LocalAddress, TailscaleAddress, InvalidUsername }
+
+pub fn address(text: str, online: bool) -> str fails { mesh.chat.Error, Error } {
+    let ip = mesh.chat.address(text)?
+    let parsed = std.sys.Ipv4Addr.parse(ip) catch { std.Malformed { .. } => { fail mesh.chat.Error.BadAddress } }
+    let b = parsed.octets()
+    if online {
+        if b[0] != 100 || b[1] < 64 || b[1] > 127 { fail .TailscaleAddress }
+    } else {
+        // Match the IPv4 special-use ranges accepted by Python 3.12.
+        let local = b[0] == 10 || b[0] == 127 || b[0] == 0 || b[0] >= 240 ||
+            (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
+            (b[0] == 192 && b[1] == 168) || (b[0] == 169 && b[1] == 254) ||
+            (b[0] == 192 && b[1] == 0 && (b[2] == 2 || (b[2] == 0 && b[3] < 8))) ||
+            (b[0] == 198 && (b[1] == 18 || b[1] == 19 || (b[1] == 51 && b[2] == 100))) ||
+            (b[0] == 203 && b[1] == 0 && b[2] == 113)
+        if !local { fail .LocalAddress }
+    }
+    move ip
+}
+
+pub fn verification_code(binding: [u8]) -> str needs { mesh.native.Sys } fails { mesh.native.Error } {
+    let material = std.bytes.Bytes.with_capacity(25 + binding.len)
+    material.push_str("mesh-chat verification v1")
+    material.push_bytes(binding)
+    let digest = mesh.native.sha256(material.view_of())?
+    let code = std.bytes.load_u64_be(digest,0) % 100000000
+    let formatted = ""
+    formatted.push_u64_pad_start(code,8,std.text.Char(48))
+    formatted
+}
+pub fn pair(c: mesh.native.Connection, username: str) needs { mesh.native.Sys, std.sys.Stdio, std.sys.Clock } fails { Error, mesh.native.Error } {
+    let code = verification_code(c.binding()?)?
+    mesh.chat.print_line("Verification code: $code")
+    mesh.chat.print_line("Compare the code on both devices. If it matches, type y and press Enter.")
+    if !mesh.native.stdin_ready(60000)? {
+        mesh.chat.print_line("Chat approval timed out.")
+        return
+    }
+    let answer = mesh.native.input(false)? ?? ""
+    if answer.trim().lower() != "y" { mesh.chat.print_line("Chat declined."); return }
+    c.timeout(60)
+    c.write("approve")?
+    if !(c.read()? is .Some(response) && response == "approve") {
+        mesh.chat.print_line("The other device declined the chat.")
+        return
+    }
+    c.timeout(5)
+    c.write(username)?
+    let other = c.read()? ?? { fail .InvalidUsername }
+    if !mesh.accounts.valid_username(other) { fail .InvalidUsername }
+    mesh.chat.conversation(c,other)?
+}
+pub fn host(username: str, ip: str, port: u16, command: str) needs { mesh.native.Sys, std.sys.Stdio, std.sys.Clock } fails { Error, mesh.native.Error } {
+    let l = mesh.native.listen(ip, port)?
+    defer { l.close() }
+    let actual = l.port
+    mesh.chat.print_line("On the other computer run: mesh $command $ip --port $actual")
+    mesh.chat.print_line("Waiting for a direct connection…")
+    loop {
+        if l.accept(200) is .Some(c) {
+            defer { c.close() }
+            pair(c,username)?
+            return
+        }
+    }
+}
+pub fn join(username: str, ip: str, port: u16) needs { mesh.native.Sys, std.sys.Stdio, std.sys.Clock } fails { Error, mesh.native.Error } {
+    // No invite fingerprint: application data must not be sent before both
+    // people confirm the TLS channel-binding code.
+    let c = mesh.native.connect(ip,port,[])?
+    defer { c.close() }
+    pair(c,username)?
+}

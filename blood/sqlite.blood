@@ -1,0 +1,68 @@
+namespace mesh.sqlite
+
+pub extern service Sys {
+    priv fn open(path: [u8]) -> u64 = "mesh_db_open"
+    priv fn close(db: u64) = "mesh_db_close"
+    priv fn prepare(db: u64, sql: [u8]) -> u64 = "mesh_db_prepare"
+    priv fn finalize(stmt: u64) = "mesh_db_finalize"
+    priv fn text(stmt: u64, i: i32, data: [u8]) -> i32 = "mesh_db_text"
+    priv fn blob(stmt: u64, i: i32, data: [u8]) -> i32 = "mesh_db_blob"
+    priv fn step(stmt: u64) -> i32 = "mesh_db_step"
+    priv fn column(stmt: u64, i: i32, mut out: [u8]) -> i32 = "mesh_db_column"
+    priv fn scrypt(password: [u8], salt: [u8], mut out: [u8]) -> i32 = "mesh_scrypt"
+}
+
+@derive(Copy)
+pub enum Error { Database, Constraint, Crypto }
+
+pub linear struct Database { priv id: u64 }
+pub linear struct Statement { priv id: u64 }
+
+pub fn open(path: str) -> Database needs { Sys } fails { Error } {
+    let id = Sys.open(path)
+    if id == 0 { fail .Database }
+    Database { id }
+}
+pub fn Database.close(move d: Database) needs { Sys } {
+    Sys.close(d.id)
+    let Database { id: _ } = move d
+}
+pub fn Database.prepare(d: Database, sql: str) -> Statement needs { Sys } fails { Error } {
+    let id = Sys.prepare(d.id, sql)
+    if id == 0 { fail .Database }
+    Statement { id }
+}
+pub fn Database.execute(d: Database, sql: str) needs { Sys } fails { Error } {
+    let st = d.prepare(sql)?
+    defer { st.close() }
+    if st.row()? { fail .Database }
+}
+pub fn Statement.close(move s: Statement) needs { Sys } {
+    Sys.finalize(s.id)
+    let Statement { id: _ } = move s
+}
+pub fn Statement.text(s: Statement, i: i32, data: str) needs { Sys } fails { Error } {
+    if Sys.text(s.id, i, data) != 0 { fail .Database }
+}
+pub fn Statement.blob(s: Statement, i: i32, data: [u8]) needs { Sys } fails { Error } {
+    if Sys.blob(s.id, i, data) != 0 { fail .Database }
+}
+pub fn Statement.row(s: Statement) -> bool needs { Sys } fails { Error } {
+    match Sys.step(s.id) {
+        100 => true,
+        101 => false,
+        19 => { fail .Constraint },
+        _ => { fail .Database },
+    }
+}
+pub fn Statement.column(s: Statement, i: i32, max: u64) -> Vec<u8> needs { Sys } fails { Error } {
+    let b = std.bytes.Bytes.zeroed(max)
+    let n = Sys.column(s.id, i, mut b.slice_mut(0,max))
+    if n < 0 || n.to_u64() > max { fail .Database }
+    b.view_range(0,n.to_u64()).to_vec()
+}
+pub fn password_digest(password: str, salt: [u8]) -> Vec<u8> needs { Sys } fails { Error } {
+    let output = std.bytes.Bytes.zeroed(64)
+    if Sys.scrypt(password, salt, mut output.slice_mut(0,64)) != 0 { fail .Crypto }
+    std.bytes.Bytes.into_vec(move output)
+}

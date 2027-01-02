@@ -1,0 +1,127 @@
+namespace mesh.native
+
+pub extern service Sys {
+    priv fn listen(ip: [u8], port: u16, mut actual: u16, mut pin: [u8]) -> u64 = "mesh_tls_listen"
+    priv fn accept(listener: u64, timeout_ms: i32) -> u64 = "mesh_tls_accept"
+    priv fn connect(ip: [u8], port: u16, pin: [u8], mut error: i32) -> u64 = "mesh_tls_connect"
+    priv fn close_listener(listener: u64) = "mesh_tls_close_listener"
+    priv fn close(conn: u64) = "mesh_tls_close"
+    priv fn timeout(conn: u64, seconds: u32) = "mesh_tls_timeout"
+    priv fn binding(conn: u64, mut out: [u8]) -> i32 = "mesh_tls_binding"
+    priv fn read_line(conn: u64, mut out: [u8]) -> i32 = "mesh_tls_read_line"
+    priv fn write(conn: u64, input: [u8]) -> i32 = "mesh_tls_write"
+    priv fn ready(conn: u64, timeout_ms: i32) -> i32 = "mesh_tls_ready"
+    priv fn stdin_ready(timeout_ms: i32) -> i32 = "mesh_stdin_ready"
+    priv fn stdin_line(mut out: [u8], hidden: u32) -> i32 = "mesh_stdin_line"
+    priv fn random(mut out: [u8]) -> i32 = "mesh_random"
+    priv fn equal(a: [u8], b: [u8]) -> i32 = "mesh_secret_equal"
+    priv fn sha256(data: [u8], mut out: [u8]) -> i32 = "mesh_sha256"
+}
+
+@derive(Copy)
+pub enum Error { Connection, Certificate, InvalidFrame, Input, Entropy }
+pub linear struct Listener {
+    priv id: u64,
+    pub port: u16,
+    pub pin: str,
+}
+pub linear struct Connection { priv id: u64 }
+
+pub fn listen(ip: str, port: u16) -> Listener needs { Sys } fails { Error } {
+    let actual: u16 = 0
+    let pin = std.bytes.Bytes.zeroed(32)
+    let handle = Sys.listen(ip, port, mut actual, mut pin.slice_mut(0, 32))
+    if handle == 0 { fail .Connection }
+    Listener { id: handle, port: actual, pin: std.enc.hex_str(pin.view_of()) }
+}
+
+pub fn Listener.close(move l: Listener) needs { Sys } {
+    Sys.close_listener(l.id)
+    let Listener { id: _, port: _, pin: _ } = move l
+}
+
+pub fn Listener.accept(l: Listener, timeout_ms: i32) -> Option<Connection> needs { Sys } {
+    let handle = Sys.accept(l.id, timeout_ms)
+    if handle == 0 { .None } else { .Some(Connection { id: handle }) }
+}
+
+pub fn connect(ip: str, port: u16, pin: [u8]) -> Connection needs { Sys } fails { Error } {
+    let error: i32 = 0
+    let handle = Sys.connect(ip, port, pin, mut error)
+    if handle == 0 {
+        if error == 2 { fail .Certificate }
+        fail .Connection
+    }
+    Connection { id: handle }
+}
+
+pub fn Connection.close(move c: Connection) needs { Sys } {
+    Sys.close(c.id)
+    let Connection { id: _ } = move c
+}
+
+pub fn Connection.timeout(c: Connection, seconds: u32) needs { Sys } {
+    Sys.timeout(c.id, seconds)
+}
+
+pub fn Connection.write(c: Connection, text: str) needs { Sys } fails { Error } {
+    if text.len() > mesh.protocol.MAX_TEXT { fail .InvalidFrame }
+    let frame = mesh.protocol.send_line(text)
+    if Sys.write(c.id, frame) != 0 { fail .Connection }
+}
+
+pub fn Connection.read(c: Connection) -> Option<str> needs { Sys } fails { Error } {
+    let out = std.bytes.Bytes.zeroed(4097)
+    let n = Sys.read_line(c.id, mut out.slice_mut(0, 4097))
+    if n == 0 { return .None }
+    if n < 0 || n > 4097 { fail .InvalidFrame }
+    let raw = out.view_range(0, n.to_u64() - 1)
+    .Some(std.text.from_utf8_lossy(raw))
+}
+
+pub fn Connection.ready(c: Connection, millis: i32) -> bool needs { Sys } fails { Error } {
+    let r = Sys.ready(c.id, millis)
+    if r < 0 { fail .Connection }
+    r > 0
+}
+
+pub fn Connection.binding(c: Connection) -> Vec<u8> needs { Sys } fails { Error } {
+    let out = std.bytes.Bytes.zeroed(64)
+    let n = Sys.binding(c.id, mut out.slice_mut(0, 64))
+    if n <= 0 || n > 64 { fail .Connection }
+    out.view_range(0, n.to_u64()).to_vec()
+}
+
+pub fn stdin_ready(millis: i32) -> bool needs { Sys } fails { Error } {
+    let r = Sys.stdin_ready(millis)
+    if r < 0 { fail .Input }
+    r > 0
+}
+
+pub fn input(hidden: bool) -> Option<str> needs { Sys } fails { Error } {
+    let out = std.bytes.Bytes.zeroed(8194)
+    let n = Sys.stdin_line(mut out.slice_mut(0, 8194), if hidden { 1 } else { 0 })
+    if n == 0 { return .None }
+    if n < 0 || n > 8194 { fail .Input }
+    let end = n.to_u64() - 1
+    let size = if end > 0 && out.byte(end - 1) == 13 { end - 1 } else { end }
+    let value = std.bytes.to_str(out.view_range(0, size)) catch { std.Malformed { .. } => { fail .Input } }
+    out.zeroize()
+    .Some(move value)
+}
+
+pub fn random(n: u64) -> Vec<u8> needs { Sys } fails { Error } {
+    let b = std.bytes.Bytes.zeroed(n)
+    if Sys.random(mut b.slice_mut(0, n)) != 0 { fail .Entropy }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+pub fn sha256(data: [u8]) -> Vec<u8> needs { Sys } fails { Error } {
+    let b = std.bytes.Bytes.zeroed(32)
+    if Sys.sha256(data, mut b.slice_mut(0,32)) != 0 { fail .Connection }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+pub fn secret_equal(a: [u8], b: [u8]) -> bool needs { Sys } {
+    Sys.equal(a, b) == 1
+}
